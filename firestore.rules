@@ -1,0 +1,328 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidUserAccount(data) {
+      return data.keys().hasAll(['ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'createdAt', 'updatedAt'])
+        && data.ownerId is string
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.ownerId == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUpgradeLevel(v) {
+      return v is int && v >= 0 && v <= 999;
+    }
+
+    function isValidUpgrades(u) {
+      return u is map
+        && u.keys().hasAll([
+          'poderArcano', 'cadencia', 'precisao', 'danoCritico', 'perfuracao',
+          'areaDeEfeito', 'alcance', 'multidisparo', 'ricochete', 'danoContinuo',
+          'agilidade', 'aceleracao', 'esquiva', 'velocidadeDeAtaque', 'impulso',
+          'vitalidade', 'regeneracao', 'armadura', 'resistencia', 'escudo',
+          'tenacidade', 'ressurgimento', 'sorte', 'experiencia', 'ganancia',
+          'magnetismo', 'descoberta', 'reciclagem', 'mochila', 'duracao',
+          'reducaoDeRecarga', 'invocacao', 'aura', 'drenagem', 'explosao', 'execucao'
+        ])
+        && u.keys().hasOnly([
+          'poderArcano', 'cadencia', 'precisao', 'danoCritico', 'perfuracao',
+          'areaDeEfeito', 'alcance', 'multidisparo', 'ricochete', 'danoContinuo',
+          'agilidade', 'aceleracao', 'esquiva', 'velocidadeDeAtaque', 'impulso',
+          'vitalidade', 'regeneracao', 'armadura', 'resistencia', 'escudo',
+          'tenacidade', 'ressurgimento', 'sorte', 'experiencia', 'ganancia',
+          'magnetismo', 'descoberta', 'reciclagem', 'mochila', 'duracao',
+          'reducaoDeRecarga', 'invocacao', 'aura', 'drenagem', 'explosao', 'execucao'
+        ])
+        && isValidUpgradeLevel(u.poderArcano)
+        && isValidUpgradeLevel(u.cadencia)
+        && isValidUpgradeLevel(u.precisao)
+        && isValidUpgradeLevel(u.danoCritico)
+        && isValidUpgradeLevel(u.perfuracao)
+        && isValidUpgradeLevel(u.areaDeEfeito)
+        && isValidUpgradeLevel(u.alcance)
+        && isValidUpgradeLevel(u.multidisparo)
+        && isValidUpgradeLevel(u.ricochete)
+        && isValidUpgradeLevel(u.danoContinuo)
+        && isValidUpgradeLevel(u.agilidade)
+        && isValidUpgradeLevel(u.aceleracao)
+        && isValidUpgradeLevel(u.esquiva)
+        && isValidUpgradeLevel(u.velocidadeDeAtaque)
+        && isValidUpgradeLevel(u.impulso)
+        && isValidUpgradeLevel(u.vitalidade)
+        && isValidUpgradeLevel(u.regeneracao)
+        && isValidUpgradeLevel(u.armadura)
+        && isValidUpgradeLevel(u.resistencia)
+        && isValidUpgradeLevel(u.escudo)
+        && isValidUpgradeLevel(u.tenacidade)
+        && isValidUpgradeLevel(u.ressurgimento)
+        && isValidUpgradeLevel(u.sorte)
+        && isValidUpgradeLevel(u.experiencia)
+        && isValidUpgradeLevel(u.ganancia)
+        && isValidUpgradeLevel(u.magnetismo)
+        && isValidUpgradeLevel(u.descoberta)
+        && isValidUpgradeLevel(u.reciclagem)
+        && isValidUpgradeLevel(u.mochila)
+        && isValidUpgradeLevel(u.duracao)
+        && isValidUpgradeLevel(u.reducaoDeRecarga)
+        && isValidUpgradeLevel(u.invocacao)
+        && isValidUpgradeLevel(u.aura)
+        && isValidUpgradeLevel(u.drenagem)
+        && isValidUpgradeLevel(u.explosao)
+        && isValidUpgradeLevel(u.execucao);
+    }
+
+    function isValidDropsList(drops) {
+      return drops is list
+        && drops.size() <= 200
+        && (
+          drops.size() == 0
+          || (
+            drops[0] is string
+            && drops.hasOnly(['EssenciaVerde', 'LascaQuartzo', 'CristalEtereo', 'NucleoArcano'])
+          )
+        );
+    }
+
+    function isValidSkillList(skills) {
+      return skills is list
+        && skills.size() <= 4
+        && (
+          skills.size() == 0
+          || (
+            skills[0] is string
+            && skills.hasOnly(['bolaDeFogo', 'estacaDeGelo', 'laminaDeAgua', 'chuvaDePedras'])
+          )
+        );
+    }
+
+    function isValidGameSave(data) {
+      return data.keys().hasAll([
+        'ownerId',
+        'slotId',
+        'slotName',
+        'character',
+        'zone',
+        'x',
+        'z',
+        'yaw',
+        'hp',
+        'maxHp',
+        'speed',
+        'damage',
+        'fireRate',
+        'maxCarry',
+        'gold',
+        'carriedDrops',
+        'upgrades',
+        'unlockedSkills',
+        'equippedSkills',
+        'zone1BossDefeated',
+        'zone2BossDefeated',
+        'zone3BossDefeated',
+        'zone2Unlocked',
+        'zone3Unlocked',
+        'zone4Unlocked',
+        'returnPoint',
+        'totalKills',
+        'totalGoldEarned',
+        'createdAt',
+        'updatedAt'
+      ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'slotId',
+          'slotName',
+          'character',
+          'zone',
+          'x',
+          'z',
+          'yaw',
+          'hp',
+          'maxHp',
+          'speed',
+          'damage',
+          'fireRate',
+          'maxCarry',
+          'gold',
+          'carriedDrops',
+          'upgrades',
+          'unlockedSkills',
+          'equippedSkills',
+          'zone1BossDefeated',
+          'zone2BossDefeated',
+          'zone3BossDefeated',
+          'zone2Unlocked',
+          'zone3Unlocked',
+          'zone4Unlocked',
+          'returnPoint',
+          'totalKills',
+          'totalGoldEarned',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.ownerId == request.auth.uid
+        && data.slotId is string
+        && data.slotId.size() >= 1
+        && data.slotId.size() <= 32
+        && data.slotId in ['slot_1', 'slot_2', 'slot_3', 'autosave']
+        && data.slotName is string
+        && data.slotName.size() >= 1
+        && data.slotName.size() <= 40
+        && data.character is string
+        && data.character.size() >= 1
+        && data.character.size() <= 20
+        && data.character in ['biel', 'ariana', 'ely', 'martins', 'francis', 'anchie', 'baldur', 'harley', 'sandra', 'taiga', 'teka', 'theo']
+        && data.zone is int && data.zone in [1, 2, 3, 4]
+        && (data.x is int || data.x is float) && data.x >= -60 && data.x <= 60
+        && (data.z is int || data.z is float) && data.z >= -320 && data.z <= 40
+        && (data.yaw is int || data.yaw is float) && data.yaw >= -10 && data.yaw <= 10
+        && (data.hp is int || data.hp is float) && data.hp >= 1 && data.hp <= 100000
+        && (data.maxHp is int || data.maxHp is float) && data.maxHp >= 10 && data.maxHp <= 100000
+        && (data.speed is int || data.speed is float) && data.speed >= 1 && data.speed <= 100
+        && (data.damage is int || data.damage is float) && data.damage >= 1 && data.damage <= 100000
+        && (data.fireRate is int || data.fireRate is float) && data.fireRate >= 0.1 && data.fireRate <= 50
+        && data.maxCarry is int && data.maxCarry >= 1 && data.maxCarry <= 200
+        && data.gold is int && data.gold >= 0 && data.gold <= 100000000
+        && isValidDropsList(data.carriedDrops)
+        && data.carriedDrops.size() <= data.maxCarry
+        && isValidUpgrades(data.upgrades)
+        && isValidSkillList(data.unlockedSkills)
+        && isValidSkillList(data.equippedSkills)
+        && data.zone1BossDefeated is bool
+        && data.zone2BossDefeated is bool
+        && data.zone3BossDefeated is bool
+        && data.zone2Unlocked is bool
+        && data.zone3Unlocked is bool
+        && data.zone4Unlocked is bool
+        && data.returnPoint is string
+        && data.returnPoint.size() >= 1
+        && data.returnPoint.size() <= 16
+        && data.returnPoint in ['clareira', 'cidade']
+        && data.totalKills is int && data.totalKills >= 0 && data.totalKills <= 10000000
+        && data.totalGoldEarned is int && data.totalGoldEarned >= 0 && data.totalGoldEarned <= 1000000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && isVerifiedEmail()
+        && isValidId(userId)
+        && isValidUserAccount(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isVerifiedEmail()
+        && isValidId(userId)
+        && isValidUserAccount(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['updatedAt']);
+      allow delete: if false;
+
+      match /saves/{saveId} {
+        allow get: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(saveId)
+          && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isVerifiedEmail()
+          && isValidId(userId)
+          && isValidId(saveId)
+          && isValidGameSave(incoming())
+          && incoming().slotId == saveId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid;
+        allow update: if isOwner(userId)
+          && isVerifiedEmail()
+          && isValidId(userId)
+          && isValidId(saveId)
+          && isValidGameSave(incoming())
+          && incoming().ownerId == existing().ownerId
+          && incoming().slotId == existing().slotId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'slotName',
+              'character',
+              'zone',
+              'x',
+              'z',
+              'yaw',
+              'hp',
+              'maxHp',
+              'speed',
+              'damage',
+              'fireRate',
+              'maxCarry',
+              'gold',
+              'carriedDrops',
+              'upgrades',
+              'unlockedSkills',
+              'equippedSkills',
+              'zone1BossDefeated',
+              'zone2BossDefeated',
+              'zone3BossDefeated',
+              'zone2Unlocked',
+              'zone3Unlocked',
+              'zone4Unlocked',
+              'returnPoint',
+              'totalKills',
+              'totalGoldEarned',
+              'updatedAt'
+            ])
+          );
+        allow delete: if isOwner(userId)
+          && isVerifiedEmail()
+          && isValidId(userId)
+          && isValidId(saveId)
+          && existing().ownerId == request.auth.uid;
+      }
+    }
+  }
+}

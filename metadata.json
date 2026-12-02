@@ -1,0 +1,8 @@
+{
+  "name": "RPG game (new)",
+  "description": "Jogo 3D de ação e progressão com o mago Biel, combate com energia arcana, coleta e venda de drops, melhorias e desbloqueio de mapa.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

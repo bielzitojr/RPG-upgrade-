@@ -1,0 +1,238 @@
+import { BielSkillId, CharacterId } from './types';
+
+class SoundEngine {
+  private ctx: AudioContext | null = null;
+  public muted = false;
+
+  public unlock(): void {
+    if (!this.ctx && typeof window !== 'undefined') {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext })
+          .webkitAudioContext;
+      if (AudioCtx) {
+        this.ctx = new AudioCtx();
+      }
+    }
+    if (this.ctx && this.ctx.state === 'suspended') {
+      void this.ctx.resume();
+    }
+  }
+
+  private playTone(
+    freqStart: number,
+    freqEnd: number,
+    duration: number,
+    type: OscillatorType,
+    gainVal: number,
+    delay = 0,
+  ): void {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime + delay;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freqStart, now);
+    osc.frequency.exponentialRampToValueAtTime(
+      Math.max(20, freqEnd),
+      now + duration,
+    );
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(gainVal, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + duration + 0.02);
+  }
+
+  public playAttack(character: CharacterId, comboStep = 1): void {
+    if (character === 'biel' || character === 'theo') {
+      this.playTone(620, 290, 0.14, 'sine', 0.09);
+      this.playTone(940, 480, 0.11, 'triangle', 0.05);
+    } else if (character === 'ariana' || character === 'sandra') {
+      this.playTone(540, 820, 0.16, 'sine', 0.08);
+      this.playTone(1080, 720, 0.14, 'sine', 0.04, 0.03);
+    } else if (character === 'anchie') {
+      this.playTone(760, 420, 0.12, 'triangle', 0.08);
+      this.playTone(1240, 680, 0.09, 'sine', 0.05, 0.015);
+    } else if (character === 'ely' || character === 'taiga' || character === 'teka') {
+      // Combo de 3 golpes ágeis crescentes
+      if (comboStep === 3) {
+        this.playTone(620, 170, 0.16, 'sawtooth', 0.1);
+        this.playTone(920, 280, 0.14, 'triangle', 0.08, 0.02);
+        this.playTone(340, 110, 0.18, 'sine', 0.07, 0.04);
+      } else if (comboStep === 2) {
+        this.playTone(520, 165, 0.11, 'sawtooth', 0.085);
+        this.playTone(790, 240, 0.09, 'triangle', 0.055, 0.02);
+      } else {
+        this.playTone(460, 150, 0.1, 'sawtooth', 0.075);
+        this.playTone(720, 220, 0.09, 'triangle', 0.05, 0.02);
+      }
+    } else if (character === 'francis' || character === 'baldur') {
+      // Golpes pesados com impacto sísmico no 3º hit
+      if (comboStep === 3) {
+        this.playTone(105, 28, 0.28, 'triangle', 0.18);
+        this.playTone(195, 48, 0.22, 'sawtooth', 0.11, 0.02);
+        this.playTone(78, 24, 0.3, 'sine', 0.14, 0.03);
+      } else if (comboStep === 2) {
+        this.playTone(142, 42, 0.19, 'triangle', 0.15);
+        this.playTone(255, 75, 0.14, 'sawtooth', 0.08, 0.02);
+      } else {
+        this.playTone(125, 36, 0.19, 'triangle', 0.15);
+        this.playTone(230, 68, 0.14, 'sawtooth', 0.08, 0.02);
+      }
+    } else {
+      // Martins e Harley: combo marcial de 3 golpes
+      if (comboStep === 3) {
+        this.playTone(215, 48, 0.19, 'triangle', 0.16);
+        this.playTone(135, 34, 0.22, 'sawtooth', 0.11, 0.015);
+        this.playTone(320, 82, 0.14, 'sine', 0.09, 0.03);
+      } else if (comboStep === 2) {
+        this.playTone(192, 66, 0.12, 'triangle', 0.14);
+        this.playTone(124, 48, 0.14, 'sine', 0.1, 0.01);
+      } else {
+        this.playTone(170, 58, 0.12, 'triangle', 0.13);
+        this.playTone(110, 42, 0.14, 'sine', 0.1, 0.01);
+      }
+    }
+  }
+
+  public playDash(): void {
+    this.playTone(320, 740, 0.11, 'sine', 0.09);
+    this.playTone(540, 220, 0.14, 'triangle', 0.06, 0.02);
+  }
+
+  public playTelegraphWarning(): void {
+    this.playTone(240, 420, 0.16, 'triangle', 0.06);
+  }
+
+  public playEnemyAttackImpact(): void {
+    this.playTone(130, 38, 0.2, 'sawtooth', 0.1);
+    this.playTone(92, 28, 0.22, 'triangle', 0.1, 0.015);
+  }
+
+  public playBossPhaseTwo(): void {
+    this.playTone(196, 392, 0.24, 'sawtooth', 0.1);
+    this.playTone(293.66, 587.33, 0.28, 'triangle', 0.1, 0.08);
+    this.playTone(146.83, 73.42, 0.35, 'sawtooth', 0.09, 0.16);
+  }
+
+  public playReturnSkill(): void {
+    this.playTone(392, 784, 0.18, 'sine', 0.1, 0);
+    this.playTone(587, 1174, 0.24, 'triangle', 0.08, 0.06);
+  }
+
+  public playBielSkill(skill: BielSkillId, character?: CharacterId): void {
+    if (character === 'biel') {
+      switch (skill) {
+        case 'bolaDeFogo':
+          this.playTone(460, 740, 0.16, 'sine', 0.08, 0);
+          this.playTone(690, 520, 0.14, 'triangle', 0.06, 0.03);
+          return;
+        case 'estacaDeGelo':
+          this.playTone(640, 1280, 0.15, 'sine', 0.08, 0);
+          this.playTone(960, 1440, 0.16, 'triangle', 0.06, 0.04);
+          return;
+        case 'laminaDeAgua':
+          this.playTone(880, 440, 0.2, 'sine', 0.085, 0);
+          this.playTone(1320, 880, 0.16, 'triangle', 0.055, 0.03);
+          return;
+        case 'chuvaDePedras':
+          this.playTone(220, 440, 0.28, 'sine', 0.1, 0);
+          this.playTone(330, 660, 0.26, 'triangle', 0.075, 0.06);
+          return;
+      }
+    }
+    switch (skill) {
+      case 'bolaDeFogo':
+        this.playTone(320, 140, 0.22, 'sawtooth', 0.09, 0);
+        this.playTone(540, 260, 0.16, 'triangle', 0.08, 0.02);
+        break;
+      case 'estacaDeGelo':
+        this.playTone(1180, 1760, 0.11, 'sine', 0.08, 0);
+        this.playTone(880, 440, 0.18, 'triangle', 0.09, 0.03);
+        break;
+      case 'laminaDeAgua':
+        this.playTone(280, 560, 0.14, 'sine', 0.09, 0);
+        this.playTone(620, 240, 0.22, 'triangle', 0.07, 0.04);
+        break;
+      case 'chuvaDePedras':
+        this.playTone(190, 72, 0.24, 'triangle', 0.12, 0);
+        this.playTone(440, 660, 0.16, 'sine', 0.06, 0.05);
+        break;
+    }
+  }
+
+  public playBielPortalWarp(): void {
+    this.playTone(480, 1180, 0.16, 'sine', 0.085, 0);
+    this.playTone(720, 1420, 0.14, 'triangle', 0.05, 0.03);
+  }
+
+  public playBielTemporalSnap(): void {
+    this.playTone(1120, 380, 0.18, 'sine', 0.09, 0);
+    this.playTone(760, 1140, 0.16, 'triangle', 0.06, 0.05);
+  }
+
+  public playBielCorrelation(empowered = false): void {
+    this.playTone(440, 880, 0.16, 'sine', empowered ? 0.12 : 0.09, 0);
+    this.playTone(659.25, 1318.5, 0.2, 'triangle', empowered ? 0.1 : 0.07, 0.04);
+    if (empowered) {
+      this.playTone(880, 1760, 0.26, 'sine', 0.11, 0.08);
+    }
+  }
+
+  public playBielAxiomDetonate(): void {
+    this.playTone(165, 52, 0.34, 'triangle', 0.13, 0);
+    this.playTone(330, 880, 0.28, 'sine', 0.09, 0.04);
+    this.playTone(554.37, 1108.73, 0.24, 'triangle', 0.07, 0.08);
+  }
+
+  public playFireballExplosion(): void {
+    this.playTone(145, 38, 0.28, 'sawtooth', 0.12, 0);
+    this.playTone(240, 62, 0.22, 'triangle', 0.1, 0.02);
+  }
+
+  public playRockImpact(): void {
+    this.playTone(115, 34, 0.2, 'triangle', 0.11, 0);
+    this.playTone(180, 55, 0.14, 'sawtooth', 0.06, 0.01);
+  }
+
+  public playHit(): void {
+    this.playTone(240, 90, 0.09, 'triangle', 0.08);
+  }
+
+  public playDefeat(): void {
+    this.playTone(320, 110, 0.18, 'sawtooth', 0.07);
+    this.playTone(520, 760, 0.16, 'sine', 0.06, 0.04);
+  }
+
+  public playPickup(): void {
+    this.playTone(660, 990, 0.11, 'sine', 0.08);
+  }
+
+  public playSell(): void {
+    this.playTone(587.33, 587.33, 0.11, 'triangle', 0.1, 0);
+    this.playTone(783.99, 783.99, 0.12, 'triangle', 0.1, 0.07);
+    this.playTone(1046.5, 1046.5, 0.2, 'sine', 0.11, 0.14);
+  }
+
+  public playUpgrade(): void {
+    this.playTone(440, 880, 0.22, 'sine', 0.1, 0);
+    this.playTone(659.25, 1318.5, 0.24, 'triangle', 0.07, 0.06);
+  }
+
+  public playUnlockZone(): void {
+    this.playTone(392.0, 392.0, 0.18, 'triangle', 0.11, 0);
+    this.playTone(493.88, 493.88, 0.18, 'triangle', 0.11, 0.12);
+    this.playTone(587.33, 587.33, 0.2, 'triangle', 0.11, 0.24);
+    this.playTone(783.99, 783.99, 0.42, 'sine', 0.13, 0.36);
+  }
+
+  public playHurt(): void {
+    this.playTone(150, 75, 0.16, 'sawtooth', 0.09);
+  }
+}
+
+export const soundEngine = new SoundEngine();

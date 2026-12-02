@@ -1,0 +1,289 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Root ownership anchor for a player's cloud game saves.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the player.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the account anchor was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the account anchor was last touched."
+        }
+      },
+      "required": ["ownerId", "createdAt", "updatedAt"]
+    },
+    "UpgradeLevels": {
+      "title": "UpgradeLevels",
+      "description": "Levels of the player attribute upgrades.",
+      "type": "object",
+      "properties": {
+        "poderArcano": { "type": "integer", "description": "Basic attack damage upgrade level." },
+        "cadencia": { "type": "integer", "description": "Attack cadence upgrade level." },
+        "precisao": { "type": "integer", "description": "Critical strike chance upgrade level." },
+        "danoCritico": { "type": "integer", "description": "Critical strike damage multiplier upgrade level." },
+        "perfuracao": { "type": "integer", "description": "Projectile pierce upgrade level." },
+        "areaDeEfeito": { "type": "integer", "description": "Area of effect size upgrade level." },
+        "alcance": { "type": "integer", "description": "Attack range upgrade level." },
+        "multidisparo": { "type": "integer", "description": "Multishot chance upgrade level." },
+        "ricochete": { "type": "integer", "description": "Projectile ricochet upgrade level." },
+        "danoContinuo": { "type": "integer", "description": "Damage over time upgrade level." },
+        "agilidade": { "type": "integer", "description": "Movement speed upgrade level." },
+        "aceleracao": { "type": "integer", "description": "Movement acceleration upgrade level." },
+        "esquiva": { "type": "integer", "description": "Dodge chance upgrade level." },
+        "velocidadeDeAtaque": { "type": "integer", "description": "Attack interval reduction upgrade level." },
+        "impulso": { "type": "integer", "description": "Dodge cooldown reduction upgrade level." },
+        "vitalidade": { "type": "integer", "description": "Max HP and passive regeneration upgrade level." },
+        "regeneracao": { "type": "integer", "description": "Passive HP regeneration upgrade level." },
+        "armadura": { "type": "integer", "description": "Damage reduction armor upgrade level." },
+        "resistencia": { "type": "integer", "description": "Status and boss damage resistance upgrade level." },
+        "escudo": { "type": "integer", "description": "Regenerating shield upgrade level." },
+        "tenacidade": { "type": "integer", "description": "Stagger and slow reduction upgrade level." },
+        "ressurgimento": { "type": "integer", "description": "Revive charge upgrade level." },
+        "sorte": { "type": "integer", "description": "Rare item luck upgrade level." },
+        "experiencia": { "type": "integer", "description": "Experience gain upgrade level." },
+        "ganancia": { "type": "integer", "description": "Gold bonus upgrade level." },
+        "magnetismo": { "type": "integer", "description": "Item pickup radius upgrade level." },
+        "descoberta": { "type": "integer", "description": "Bonus chest discovery upgrade level." },
+        "reciclagem": { "type": "integer", "description": "Upgrade cost refund chance level." },
+        "mochila": { "type": "integer", "description": "Backpack capacity upgrade level." },
+        "duracao": { "type": "integer", "description": "Skill and effect duration upgrade level." },
+        "reducaoDeRecarga": { "type": "integer", "description": "Cooldown reduction upgrade level." },
+        "invocacao": { "type": "integer", "description": "Summoned ally power upgrade level." },
+        "aura": { "type": "integer", "description": "Aura pulse radius and power upgrade level." },
+        "drenagem": { "type": "integer", "description": "Lifesteal on hit upgrade level." },
+        "explosao": { "type": "integer", "description": "Enemy death explosion chance upgrade level." },
+        "execucao": { "type": "integer", "description": "Low HP bonus execution damage upgrade level." }
+      },
+      "required": [
+        "poderArcano",
+        "cadencia",
+        "precisao",
+        "danoCritico",
+        "perfuracao",
+        "areaDeEfeito",
+        "alcance",
+        "multidisparo",
+        "ricochete",
+        "danoContinuo",
+        "agilidade",
+        "aceleracao",
+        "esquiva",
+        "velocidadeDeAtaque",
+        "impulso",
+        "vitalidade",
+        "regeneracao",
+        "armadura",
+        "resistencia",
+        "escudo",
+        "tenacidade",
+        "ressurgimento",
+        "sorte",
+        "experiencia",
+        "ganancia",
+        "magnetismo",
+        "descoberta",
+        "reciclagem",
+        "mochila",
+        "duracao",
+        "reducaoDeRecarga",
+        "invocacao",
+        "aura",
+        "drenagem",
+        "explosao",
+        "execucao"
+      ]
+    },
+    "GameSave": {
+      "title": "GameSave",
+      "description": "Complete solo game state snapshot stored in a player's cloud slot.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the save owner.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "slotId": {
+          "type": "string",
+          "description": "Identifier of the save slot matching document ID.",
+          "enum": ["slot_1", "slot_2", "slot_3", "autosave"],
+          "maxLength": 32
+        },
+        "slotName": {
+          "type": "string",
+          "description": "Human-readable label for the save slot.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "character": {
+          "type": "string",
+          "description": "Selected playable character ID.",
+          "enum": ["biel", "ariana", "ely", "martins", "francis", "anchie", "baldur", "harley", "sandra", "taiga", "teka", "theo"]
+        },
+        "zone": {
+          "type": "integer",
+          "description": "Current map zone (1, 2, 3, or 4)."
+        },
+        "x": {
+          "type": "number",
+          "description": "Player X coordinate."
+        },
+        "z": {
+          "type": "number",
+          "description": "Player Z coordinate."
+        },
+        "yaw": {
+          "type": "number",
+          "description": "Player facing angle in radians."
+        },
+        "hp": {
+          "type": "number",
+          "description": "Current hit points."
+        },
+        "maxHp": {
+          "type": "number",
+          "description": "Maximum hit points."
+        },
+        "speed": {
+          "type": "number",
+          "description": "Current movement speed."
+        },
+        "damage": {
+          "type": "number",
+          "description": "Current basic attack damage."
+        },
+        "fireRate": {
+          "type": "number",
+          "description": "Current attacks per second."
+        },
+        "maxCarry": {
+          "type": "integer",
+          "description": "Maximum carried drops capacity."
+        },
+        "gold": {
+          "type": "integer",
+          "description": "Current gold balance."
+        },
+        "carriedDrops": {
+          "type": "array",
+          "description": "Drops currently carried in the backpack."
+        },
+        "upgrades": {
+          "type": "object",
+          "$ref": "#/entities/UpgradeLevels",
+          "description": "Purchased upgrade levels."
+        },
+        "unlockedSkills": {
+          "type": "array",
+          "description": "Active skills purchased at upgrade locations."
+        },
+        "equippedSkills": {
+          "type": "array",
+          "description": "Up to 4 active skills currently equipped in hotbar slots."
+        },
+        "zone1BossDefeated": {
+          "type": "boolean",
+          "description": "Whether the Zone 1 boss has been defeated."
+        },
+        "zone2BossDefeated": {
+          "type": "boolean",
+          "description": "Whether the Zone 2 boss has been defeated."
+        },
+        "zone3BossDefeated": {
+          "type": "boolean",
+          "description": "Whether the Zone 3 boss has been defeated."
+        },
+        "zone2Unlocked": {
+          "type": "boolean",
+          "description": "Whether access to Zone 2 has been unlocked."
+        },
+        "zone3Unlocked": {
+          "type": "boolean",
+          "description": "Whether access to Zone 3 has been unlocked."
+        },
+        "zone4Unlocked": {
+          "type": "boolean",
+          "description": "Whether access to Zone 4 (Cidade Humana) has been unlocked."
+        },
+        "returnPoint": {
+          "type": "string",
+          "description": "Active player return and respawn sanctuary.",
+          "enum": ["clareira", "cidade"]
+        },
+        "totalKills": {
+          "type": "integer",
+          "description": "Total enemies defeated in this save."
+        },
+        "totalGoldEarned": {
+          "type": "integer",
+          "description": "Cumulative gold earned in this save."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when this slot was first created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when this slot was last saved."
+        }
+      },
+      "required": [
+        "ownerId",
+        "slotId",
+        "slotName",
+        "character",
+        "zone",
+        "x",
+        "z",
+        "yaw",
+        "hp",
+        "maxHp",
+        "speed",
+        "damage",
+        "fireRate",
+        "maxCarry",
+        "gold",
+        "carriedDrops",
+        "upgrades",
+        "unlockedSkills",
+        "equippedSkills",
+        "zone1BossDefeated",
+        "zone2BossDefeated",
+        "zone3BossDefeated",
+        "zone2Unlocked",
+        "zone3Unlocked",
+        "zone4Unlocked",
+        "returnPoint",
+        "totalKills",
+        "totalGoldEarned",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Player account ownership anchor without PII."
+    },
+    "/users/{userId}/saves/{saveId}": {
+      "schema": { "$ref": "#/entities/GameSave" },
+      "description": "Saved solo game slots belonging to a player."
+    }
+  }
+}
