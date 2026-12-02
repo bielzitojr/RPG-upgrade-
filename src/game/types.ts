@@ -286,6 +286,40 @@ export interface BielSkillRecastState {
   portalAwaitingB: boolean;
   temporalActive: boolean;
   temporalRemaining?: number;
+  francisColossusActive?: boolean;
+  francisColossusRemaining?: number;
+}
+
+export interface FrancisColossusState {
+  active: boolean;
+  ownerId?: string;
+  x: number;
+  z: number;
+  yaw: number;
+  hp: number;
+  maxHp: number;
+  shield?: number;
+  maxShield?: number;
+  timer: number;
+  maxDuration: number;
+  transferredMaxHp?: number;
+  armorBonus?: number;
+  resBonus?: number;
+  fortalezaTimer?: number;
+  dashTimer?: number;
+  dashVx?: number;
+  dashVz?: number;
+  castAnimTimer?: number;
+  castSkillKind?: BielSkillId | null;
+  castAnimDuration?: number;
+  hurtFlash?: number;
+  comboStep?: number;
+  skillCooldowns?: {
+    bolaDeFogo: number;
+    estacaDeGelo: number;
+    laminaDeAgua: number;
+  };
+  inSewer?: boolean;
 }
 
 export type CityBuffId =
@@ -362,6 +396,11 @@ export interface CharacterState {
   summonTimer?: number;
   comboStep?: number;
   comboResetTimer?: number;
+  francisGraniteStacks?: number;
+  francisMountainSkinTimer?: number;
+  francisMountainShield?: number;
+  francisExhaustionTimer?: number;
+  francisColossus?: FrancisColossusState | null;
 }
 
 export interface RemotePlayerState {
@@ -380,6 +419,11 @@ export interface RemotePlayerState {
   returnPoint?: ReturnPoint;
   inSewer?: boolean;
   invulnTimer?: number;
+  francisGraniteStacks?: number;
+  francisMountainSkinTimer?: number;
+  francisMountainShield?: number;
+  francisExhaustionTimer?: number;
+  francisColossus?: FrancisColossusState | null;
 }
 
 export interface ArcaneOrb {
@@ -441,6 +485,32 @@ export type BielAnimationShowcaseId =
   | 'suprimido'
   | 'morte'
   | 'renascer';
+
+export type FrancisAnimationShowcaseId =
+  | 'caminhar'
+  | 'correr'
+  | 'ataque'
+  | 'q_impacto'
+  | 'w_pele'
+  | 'e_investida'
+  | 'r_colosso'
+  | 'retorno'
+  | 'dancar'
+  | 'atordoado'
+  | 'enraizado'
+  | 'suprimido'
+  | 'morte'
+  | 'renascer'
+  | 'col_caminhar'
+  | 'col_correr'
+  | 'col_ataque'
+  | 'col_q'
+  | 'col_w'
+  | 'col_e'
+  | 'col_atordoado'
+  | 'col_enraizado'
+  | 'col_suprimido'
+  | 'col_morte';
 
 export interface EnemyTelegraph {
   id: number;
@@ -665,6 +735,16 @@ export type GameEvent =
       isEcho?: boolean;
       inSewer?: boolean;
     }
+  | { type: 'FrancisGraniteBurst'; x: number; z: number; heal: number; inSewer?: boolean; playerId?: string }
+  | { type: 'FrancisSeismicSlam'; x: number; z: number; yaw: number; reach: number; inSewer?: boolean; playerId?: string }
+  | { type: 'FrancisMountainSkinShatter'; x: number; z: number; radius: number; inSewer?: boolean; playerId?: string }
+  | { type: 'FrancisTectonicCrash'; x: number; z: number; radius: number; wallHit?: boolean; inSewer?: boolean; playerId?: string }
+  | { type: 'FrancisColossusAwaken'; x: number; z: number; colossusX: number; colossusZ: number; inSewer?: boolean; playerId?: string }
+  | { type: 'FrancisColossusPunch'; x: number; z: number; yaw: number; comboStep?: number; isQuake?: boolean; radius?: number; inSewer?: boolean; playerId?: string }
+  | { type: 'FrancisColossusFortress'; x: number; z: number; radius: number; inSewer?: boolean; playerId?: string }
+  | { type: 'FrancisColossusDash'; x: number; z: number; yaw: number; inSewer?: boolean; playerId?: string }
+  | { type: 'FrancisColossusQuake'; x: number; z: number; radius: number; inSewer?: boolean; playerId?: string }
+  | { type: 'FrancisColossusReturn'; fromX: number; fromZ: number; toX: number; toZ: number; exhausted?: boolean; inSewer?: boolean; playerId?: string }
   | { type: 'SkillPurchased'; skill: BielSkillId; cost: number; playerId?: string }
   | { type: 'PlayerJoined'; name: string; platform: PlatformKind; character: CharacterId }
   | { type: 'PlayerLeft'; name: string };
@@ -723,6 +803,7 @@ export interface HudSnapshot {
   devInvincible?: boolean;
   devEnemiesPassive?: boolean;
   devBielAnim?: BielAnimationShowcaseId | null;
+  devFrancisAnim?: FrancisAnimationShowcaseId | null;
   quests: QuestStateMap;
   nearNpc: NearbyNpcHudInfo | null;
   nearCityNpc?: NearbyCityNpcHudInfo | null;
@@ -737,6 +818,11 @@ export interface HudSnapshot {
   endgameUnlocked?: boolean;
   endgameBossTier?: number;
   comboStep?: number;
+  francisGraniteStacks?: number;
+  francisMountainSkinTimer?: number;
+  francisMountainShield?: number;
+  francisExhaustionTimer?: number;
+  francisColossus?: FrancisColossusState | null;
   roomCode?: string;
   connectedPlayers: Array<{
     id: string;
@@ -775,6 +861,11 @@ export interface CrossplayRoomStatePayload {
       upgrades: Upgrades;
       totalKills: number;
       quests?: QuestStateMap;
+      francisGraniteStacks?: number;
+      francisMountainSkinTimer?: number;
+      francisMountainShield?: number;
+      francisExhaustionTimer?: number;
+      francisColossus?: FrancisColossusState | null;
     }
   >;
   orbs: ArcaneOrb[];

@@ -22,6 +22,7 @@ import type {
   EnemyKind,
   EnemyProjectile,
   EnemyTelegraph,
+  FrancisColossusState,
   GameEvent,
   NpcId,
   PlatformKind,
@@ -66,6 +67,11 @@ import {
 import {
   BASE_DASH_COOLDOWN,
   CITY_BUFF_META,
+  FRANCIS_COLOSSUS_DURATION,
+  FRANCIS_EXHAUSTION_DURATION,
+  FRANCIS_MAX_GRANITE_STACKS,
+  FRANCIS_PASSIVE_ARMOR,
+  FRANCIS_PASSIVE_HP_BONUS,
   RETURN_SKILL_COOLDOWN,
   ZONE2_UNLOCK_COST,
   ZONE3_UNLOCK_COST,
@@ -127,6 +133,20 @@ interface ServerPlayer {
   inSewer: boolean;
   preSewerPos: { x: number; z: number };
   portalCooldown?: number;
+  francisGraniteStacks?: number;
+  francisMountainSkinTimer?: number;
+  francisMountainShield?: number;
+  francisExhaustionTimer?: number;
+  francisTectonicDash?: {
+    timer: number;
+    vx: number;
+    vz: number;
+    yaw: number;
+    hitIds: number[];
+    dmg: number;
+  } | null;
+  francisColossus?: FrancisColossusState | null;
+  francisColossusDashHitIds?: number[];
 }
 
 const BIEL_SKILL_BASE_COOLDOWNS: BielSkillCooldowns = {
@@ -552,6 +572,8 @@ class CrossplayRoom {
     character: CharacterId,
   ): ServerPlayer {
     const base = CHAR_BASE[character];
+    const initialMaxHp =
+      base.hp + (character === 'francis' ? FRANCIS_PASSIVE_HP_BONUS : 0);
     const offset = (this.players.size % 4) * 1.4 - 2.0;
     const player: ServerPlayer = {
       id,
@@ -566,8 +588,8 @@ class CrossplayRoom {
       moveZ: 0,
       velX: 0,
       velZ: 0,
-      hp: base.hp,
-      maxHp: base.hp,
+      hp: initialMaxHp,
+      maxHp: initialMaxHp,
       shield: 0,
       maxShield: 0,
       shieldRegenDelay: 0,
@@ -608,6 +630,13 @@ class CrossplayRoom {
       inSewer: false,
       preSewerPos: { x: 8.6, z: -206.6 },
       portalCooldown: 0,
+      francisGraniteStacks: 0,
+      francisMountainSkinTimer: 0,
+      francisMountainShield: 0,
+      francisExhaustionTimer: 0,
+      francisTectonicDash: null,
+      francisColossus: null,
+      francisColossusDashHitIds: [],
     };
     this.players.set(id, player);
     this.pendingEvents.push({
@@ -642,11 +671,152 @@ class CrossplayRoom {
   }
 
   private getEffectiveSpeed(p: ServerPlayer): number {
-    return (
+    const base =
       p.speed *
       (1 + Math.min(0.25, p.upgrades.aceleracao * 0.02)) *
-      (this.hasBuff(p, 'taverna') ? 1.12 : 1.0)
+      (this.hasBuff(p, 'taverna') ? 1.12 : 1.0);
+    if (
+      p.character === 'francis' &&
+      !p.francisColossus?.active &&
+      (p.francisMountainSkinTimer ?? 0) > 0
+    ) {
+      return Math.max(base * 0.85, base);
+    }
+    return base;
+  }
+
+  private getColossusEffectiveSpeed(p: ServerPlayer): number {
+    const base = Math.max(5.2, this.getEffectiveSpeed(p) * 0.94);
+    const col = p.francisColossus;
+    if (col?.active && (col.fortalezaTimer ?? 0) > 0) {
+      return base * 0.7;
+    }
+    return base;
+  }
+
+  private constrainActorPosition(
+    prevX: number,
+    prevZ: number,
+    nextX: number,
+    nextZ: number,
+    inSewer = false,
+  ): [number, number] {
+    return this.constrainPosition(nextX, nextZ, prevZ, prevX, inSewer);
+  }
+
+  private triggerFrancisMountainShatter(p: ServerPlayer): void {
+    const areaMult = (1 + p.upgrades.areaDeEfeito * 0.12) * 1.15;
+    const radius = 4.2 * areaMult;
+    const baseDmg = this.getEffectiveDamage(p) * 0.65 + p.maxHp * 0.06;
+    for (const enemy of this.enemies) {
+      if (enemy.hp <= 0 || Boolean(enemy.inSewer) !== Boolean(p.inSewer)) continue;
+      if (Math.hypot(enemy.x - p.x, enemy.z - p.z) <= radius + enemy.radius) {
+        const wasAlive = enemy.hp > 0;
+        const dealt = this.computeHitDamage(p, enemy, baseDmg);
+        enemy.hp -= dealt;
+        enemy.hitFlash = 1.0;
+        this.applyLifesteal(p, dealt);
+        this.creditOwnerKill(p, enemy, wasAlive);
+        this.pendingEvents.push({
+          type: 'EnemyHit',
+          x: enemy.x,
+          z: enemy.z,
+          inSewer: enemy.inSewer,
+        });
+      }
+    }
+    this.pendingEvents.push({
+      type: 'FrancisMountainSkinShatter',
+      x: p.x,
+      z: p.z,
+      radius,
+      playerId: p.id,
+      inSewer: p.inSewer,
+    });
+  }
+
+  private triggerColossusQuake(
+    p: ServerPlayer,
+    cx: number,
+    cz: number,
+    radius: number,
+    dmg: number,
+    inSewer: boolean,
+  ): void {
+    for (const enemy of this.enemies) {
+      if (enemy.hp <= 0 || Boolean(enemy.inSewer) !== Boolean(inSewer)) continue;
+      if (Math.hypot(enemy.x - cx, enemy.z - cz) <= radius + enemy.radius) {
+        const wasAlive = enemy.hp > 0;
+        const dealt = this.computeHitDamage(p, enemy, dmg);
+        enemy.hp -= dealt;
+        enemy.hitFlash = 1.0;
+        enemy.slowTimer = Math.max(enemy.slowTimer ?? 0, 1.5);
+        this.creditOwnerKill(p, enemy, wasAlive);
+        this.pendingEvents.push({
+          type: 'EnemyHit',
+          x: enemy.x,
+          z: enemy.z,
+          inSewer: enemy.inSewer,
+        });
+      }
+    }
+    this.pendingEvents.push({
+      type: 'FrancisColossusQuake',
+      x: cx,
+      z: cz,
+      radius,
+      playerId: p.id,
+      inSewer,
+    });
+  }
+
+  private recallFrancisColossus(
+    p: ServerPlayer,
+    colossusDestroyed: boolean,
+    silent = false,
+  ): void {
+    const col = p.francisColossus;
+    if (!col || !col.active) return;
+
+    const baseProfileHp = CHAR_BASE.francis.hp;
+    const restoredMaxHp =
+      baseProfileHp + FRANCIS_PASSIVE_HP_BONUS + p.upgrades.vitalidade * 20;
+    const anchoredRatio = Math.max(
+      0.05,
+      Math.min(1, p.hp / Math.max(1, p.maxHp)),
     );
+    p.maxHp = restoredMaxHp;
+    p.hp = Math.max(
+      1,
+      Math.min(restoredMaxHp, Math.round(restoredMaxHp * anchoredRatio)),
+    );
+
+    if (colossusDestroyed) {
+      p.francisExhaustionTimer = FRANCIS_EXHAUSTION_DURATION;
+    }
+
+    const cdrScale = this.getEffectiveCdrScale(p);
+    p.bielSkillCooldowns.chuvaDePedras = Number(
+      (getHeroSkillMeta('francis', 'chuvaDePedras').cooldown * cdrScale).toFixed(1),
+    );
+
+    const fromX = col.x;
+    const fromZ = col.z;
+    p.francisColossus = null;
+    p.francisColossusDashHitIds = [];
+
+    if (!silent) {
+      this.pendingEvents.push({
+        type: 'FrancisColossusReturn',
+        fromX,
+        fromZ,
+        toX: p.x,
+        toZ: p.z,
+        exhausted: colossusDestroyed,
+        playerId: p.id,
+        inSewer: p.inSewer,
+      });
+    }
   }
 
   private getEffectiveCdrScale(p: ServerPlayer): number {
@@ -744,6 +914,7 @@ class CrossplayRoom {
   public performDash(playerId: string, dirX = 0, dirZ = 0): void {
     const p = this.players.get(playerId);
     if (!p || p.dashCooldown > 0) return;
+    if (p.francisColossus?.active || p.francisTectonicDash) return;
     const u = p.upgrades;
     const len = Math.hypot(dirX, dirZ);
     const nx = len > 0.001 ? dirX / len : Math.sin(p.yaw);
@@ -776,6 +947,10 @@ class CrossplayRoom {
     const p = this.players.get(playerId);
     if (!p || p.inSewer) return;
     if (Math.hypot(p.x - 8.6, p.z - -206.6) > 4.6) return;
+    if (p.francisColossus?.active) {
+      this.recallFrancisColossus(p, false, true);
+    }
+    p.francisTectonicDash = null;
     p.preSewerPos = { x: p.x, z: p.z };
     p.inSewer = true;
     p.x = SEWER_BOUNDS.spawnX;
@@ -797,6 +972,10 @@ class CrossplayRoom {
     ) {
       return;
     }
+    if (p.francisColossus?.active) {
+      this.recallFrancisColossus(p, false, true);
+    }
+    p.francisTectonicDash = null;
     p.inSewer = false;
     const [cx, cz] = resolveCityCollisions(p.preSewerPos.x, p.preSewerPos.z);
     p.x = cx;
@@ -887,11 +1066,72 @@ class CrossplayRoom {
     const nx = dirX / len;
     const nz = dirZ / len;
     const yaw = Math.atan2(nx, nz);
+
+    const activeCol = p.francisColossus;
+    if (p.character === 'francis' && activeCol?.active) {
+      activeCol.yaw = yaw;
+      p.attackCooldown = Math.max(
+        0.45,
+        1 / Math.max(0.65, this.getEffectiveFireRate(p)),
+      );
+      const nextColStep = (((activeCol.comboStep ?? 0) % 2) + 1) as 1 | 2;
+      activeCol.comboStep = nextColStep;
+      activeCol.castAnimTimer = 0.28;
+      activeCol.castSkillKind = null;
+      activeCol.castAnimDuration = 0.28;
+
+      const reach = 4.05 * (1 + u.alcance * 0.08) * (1 + u.areaDeEfeito * 0.08);
+      const colDmg =
+        (this.getEffectiveDamage(p) * 1.32 + activeCol.maxHp * 0.04) *
+        (nextColStep === 2 ? 1.18 : 1.0);
+      const minDot = Math.max(-0.35, 0.0 - u.areaDeEfeito * 0.05);
+      for (const enemy of this.enemies) {
+        if (enemy.hp <= 0 || Boolean(enemy.inSewer) !== Boolean(activeCol.inSewer)) continue;
+        const dx = enemy.x - activeCol.x;
+        const dz = enemy.z - activeCol.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist <= reach + enemy.radius) {
+          const dot = dist > 0.01 ? (dx / dist) * nx + (dz / dist) * nz : 1.0;
+          if (dot >= minDot) {
+            const wasAlive = enemy.hp > 0;
+            const dealt = this.computeHitDamage(p, enemy, colDmg);
+            enemy.hp -= dealt;
+            enemy.hitFlash = 1.0;
+            this.applyEnemyDot(p, enemy);
+            const kb = enemy.isBoss ? 0.55 : 1.85;
+            enemy.x += nx * kb;
+            enemy.z += nz * kb;
+            this.creditOwnerKill(p, enemy, wasAlive);
+            this.pendingEvents.push({
+              type: 'EnemyHit',
+              x: enemy.x,
+              z: enemy.z,
+              inSewer: enemy.inSewer,
+            });
+          }
+        }
+      }
+      this.pendingEvents.push({
+        type: 'FrancisColossusPunch',
+        x: activeCol.x,
+        z: activeCol.z,
+        yaw,
+        comboStep: nextColStep,
+        isQuake: false,
+        radius: reach,
+        playerId: p.id,
+        inSewer: activeCol.inSewer,
+      });
+      return;
+    }
+
     p.yaw = yaw;
     p.attackCooldown = 1 / this.getEffectiveFireRate(p);
     p.castAnimTimer = 0.22;
 
-    const baseDmg = this.getEffectiveDamage(p);
+    const isFrancis = p.character === 'francis';
+    const francisMaxHpBonus = isFrancis ? p.maxHp * 0.045 : 0;
+    const baseDmg = this.getEffectiveDamage(p) + francisMaxHpBonus;
     const multiScore = u.multidisparo * 0.14;
     const extraCount =
       Math.floor(multiScore) + (this.nextRand() < (multiScore % 1) ? 1 : 0);
@@ -908,6 +1148,7 @@ class CrossplayRoom {
 
     if (CHAR_BASE[p.character].ranged) {
       const isDream = p.character === 'ariana';
+      const isBielInk = p.character === 'biel';
       const orbSpeed = (isDream ? 16.5 : 18.0) * orbSpeedScale;
       const baseTtl = (isDream ? 0.54 : 0.42) * rangeMult * durMult;
       const extraR = (isDream ? 0.62 : 0.48) * areaMult;
@@ -955,6 +1196,7 @@ class CrossplayRoom {
           inSewer: p.inSewer,
         });
       }
+      void isBielInk;
     } else {
       const nextStep = (((p.comboStep ?? 0) % 3) + 1) as 1 | 2 | 3;
       p.comboStep = nextStep;
@@ -971,7 +1213,6 @@ class CrossplayRoom {
       const comboArcBonus =
         nextStep === 3 ? 0.18 : nextStep === 2 ? 0.05 : 0;
 
-      const isFrancis = p.character === 'francis';
       const isBaldur = p.character === 'baldur';
       const isMartins = p.character === 'martins';
       const reach =
@@ -990,6 +1231,10 @@ class CrossplayRoom {
       );
       meleeReach = Number(reach.toFixed(2));
       meleeArc = Number((Math.acos(Math.max(-1, Math.min(1, minDot))) * 2).toFixed(3));
+
+      const graniteReady =
+        isFrancis && (p.francisGraniteStacks ?? 0) >= FRANCIS_MAX_GRANITE_STACKS;
+      let graniteConsumed = false;
 
       const runMeleePass = (dmgScale: number): number => {
         let passHits = 0;
@@ -1034,6 +1279,34 @@ class CrossplayRoom {
       let hits = runMeleePass(1.0);
       if (doubleStrike) {
         hits += runMeleePass(0.6);
+      }
+      if (graniteReady && hits > 0 && !graniteConsumed) {
+        graniteConsumed = true;
+        p.francisGraniteStacks = 0;
+        const burstX = p.x + nx * 1.45;
+        const burstZ = p.z + nz * 1.45;
+        const burstRadius = 3.4 * areaMult;
+        const burstBonus = baseDmg * 0.55 + p.maxHp * 0.08;
+        for (const enemy of this.enemies) {
+          if (enemy.hp <= 0 || Boolean(enemy.inSewer) !== Boolean(p.inSewer)) continue;
+          if (Math.hypot(enemy.x - burstX, enemy.z - burstZ) <= burstRadius + enemy.radius) {
+            const wasAlive = enemy.hp > 0;
+            const dealt = this.computeHitDamage(p, enemy, burstBonus);
+            enemy.hp -= dealt;
+            enemy.hitFlash = 1.0;
+            this.creditOwnerKill(p, enemy, wasAlive);
+          }
+        }
+        const healAmt = Math.max(6, Math.round(p.maxHp * 0.07));
+        p.hp = Math.min(p.maxHp, p.hp + healAmt);
+        this.pendingEvents.push({
+          type: 'FrancisGraniteBurst',
+          x: burstX,
+          z: burstZ,
+          heal: healAmt,
+          playerId: p.id,
+          inSewer: p.inSewer,
+        });
       }
       for (let i = 0; i < extraCount; i++) {
         const offsetIdx = i - (extraCount - 1) / 2;
@@ -1082,6 +1355,10 @@ class CrossplayRoom {
   public useReturnSkill(playerId: string): void {
     const p = this.players.get(playerId);
     if (!p || p.returnCooldown > 0) return;
+    if (p.francisColossus?.active) {
+      this.recallFrancisColossus(p, false, true);
+    }
+    p.francisTectonicDash = null;
     const fromX = p.x;
     const fromZ = p.z;
     const toX =
@@ -1362,6 +1639,18 @@ class CrossplayRoom {
   }
 
   private getPlayerBielSkillRecast(p: ServerPlayer): BielSkillRecastState {
+    if (p.character === 'francis') {
+      const col = p.francisColossus;
+      return {
+        seedActive: false,
+        portalAwaitingB: false,
+        temporalActive: false,
+        francisColossusActive: Boolean(col?.active),
+        francisColossusRemaining: col?.active
+          ? Number(Math.max(0, col.timer).toFixed(1))
+          : undefined,
+      };
+    }
     if (p.character !== 'biel') {
       return { seedActive: false, portalAwaitingB: false, temporalActive: false };
     }
@@ -1933,6 +2222,373 @@ class CrossplayRoom {
       return;
     }
 
+    if (char === 'francis') {
+      const col = p.francisColossus;
+      if (col?.active) {
+        if (skill === 'chuvaDePedras') {
+          this.recallFrancisColossus(p, false);
+          this.pendingEvents.push({
+            type: 'BielSkillCast',
+            skill,
+            character: char,
+            variant: 'recast',
+            x: p.x,
+            z: p.z,
+            targetX: p.x,
+            targetZ: p.z,
+            yaw: p.yaw,
+            playerId: p.id,
+            inSewer: p.inSewer,
+          });
+          return;
+        }
+        if (!col.skillCooldowns) {
+          col.skillCooldowns = { bolaDeFogo: 0, estacaDeGelo: 0, laminaDeAgua: 0 };
+        }
+        if ((col.skillCooldowns[skill] ?? 0) > 0) return;
+
+        col.yaw = yaw;
+        const colDmg = dmg * 1.15 + col.maxHp * 0.05;
+
+        if (skill === 'bolaDeFogo') {
+          col.skillCooldowns.bolaDeFogo = Number((4.0 * cdrScale).toFixed(1));
+          col.castAnimTimer = 0.52;
+          col.castSkillKind = 'bolaDeFogo';
+          col.castAnimDuration = 0.52;
+          const slamX = col.x + nx * 2.2;
+          const slamZ = col.z + nz * 2.2;
+          const outerRadius = 4.9 * areaMult;
+          const innerRadius = 2.35 * areaMult;
+          for (const enemy of this.enemies) {
+            if (enemy.hp <= 0 || Boolean(enemy.inSewer) !== Boolean(col.inSewer)) continue;
+            const d = Math.hypot(enemy.x - slamX, enemy.z - slamZ);
+            if (d <= outerRadius + enemy.radius) {
+              const wasAlive = enemy.hp > 0;
+              const isCenter = d <= innerRadius + enemy.radius * 0.4;
+              const dealt = this.computeHitDamage(p, enemy, colDmg * (isCenter ? 1.65 : 1.15));
+              enemy.hp -= dealt;
+              enemy.hitFlash = 1.0;
+              enemy.slowTimer = Math.max(enemy.slowTimer ?? 0, 1.6 * durMult);
+              const kb = enemy.isBoss ? 0.65 : 2.25;
+              const kLen = Math.max(0.01, Math.hypot(enemy.x - col.x, enemy.z - col.z));
+              enemy.x += ((enemy.x - col.x) / kLen) * kb;
+              enemy.z += ((enemy.z - col.z) / kLen) * kb;
+              this.creditOwnerKill(p, enemy, wasAlive);
+              this.pendingEvents.push({
+                type: 'EnemyHit',
+                x: enemy.x,
+                z: enemy.z,
+                inSewer: enemy.inSewer,
+              });
+            }
+          }
+          this.pendingEvents.push({
+            type: 'FrancisColossusPunch',
+            x: slamX,
+            z: slamZ,
+            yaw,
+            isQuake: true,
+            radius: outerRadius,
+            playerId: p.id,
+            inSewer: col.inSewer,
+          });
+          this.pendingEvents.push({
+            type: 'BielSkillCast',
+            skill,
+            character: char,
+            x: col.x,
+            z: col.z,
+            targetX: slamX,
+            targetZ: slamZ,
+            yaw,
+            radius: outerRadius,
+            playerId: p.id,
+            inSewer: col.inSewer,
+          });
+          return;
+        }
+
+        if (skill === 'estacaDeGelo') {
+          col.skillCooldowns.estacaDeGelo = Number((6.5 * cdrScale).toFixed(1));
+          col.castAnimTimer = 0.44;
+          col.castSkillKind = 'estacaDeGelo';
+          col.castAnimDuration = 0.44;
+          const shieldAmt = Math.round(col.maxHp * 0.24 + u.escudo * 16);
+          col.maxShield = shieldAmt;
+          col.shield = shieldAmt;
+          col.fortalezaTimer = 4.0 * durMult;
+          this.pendingEvents.push({
+            type: 'FrancisColossusFortress',
+            x: col.x,
+            z: col.z,
+            radius: 3.2,
+            playerId: p.id,
+            inSewer: col.inSewer,
+          });
+          this.pendingEvents.push({
+            type: 'BielSkillCast',
+            skill,
+            character: char,
+            x: col.x,
+            z: col.z,
+            targetX: col.x,
+            targetZ: col.z,
+            yaw,
+            radius: 3.2,
+            duration: col.fortalezaTimer,
+            playerId: p.id,
+            inSewer: col.inSewer,
+          });
+          return;
+        }
+
+        col.skillCooldowns.laminaDeAgua = Number((5.5 * cdrScale).toFixed(1));
+        col.castAnimTimer = 0.44;
+        col.castSkillKind = 'laminaDeAgua';
+        col.castAnimDuration = 0.44;
+        col.dashTimer = 0.42;
+        col.dashVx = nx * 16.5;
+        col.dashVz = nz * 16.5;
+        p.francisColossusDashHitIds = [];
+        this.pendingEvents.push({
+          type: 'FrancisColossusDash',
+          x: col.x,
+          z: col.z,
+          yaw,
+          playerId: p.id,
+          inSewer: col.inSewer,
+        });
+        this.pendingEvents.push({
+          type: 'BielSkillCast',
+          skill,
+          character: char,
+          x: col.x,
+          z: col.z,
+          targetX: col.x + nx * 6.5,
+          targetZ: col.z + nz * 6.5,
+          yaw,
+          playerId: p.id,
+          inSewer: col.inSewer,
+        });
+        return;
+      }
+
+      if ((p.bielSkillCooldowns[skill] ?? 0) > 0) return;
+      p.yaw = yaw;
+      p.bielSkillCooldowns[skill] = Number(
+        (getHeroSkillMeta(char, skill).cooldown * cdrScale).toFixed(1),
+      );
+
+      if (skill === 'bolaDeFogo') {
+        p.castAnimTimer = 0.5;
+        const reach = 5.8 * areaMult;
+        const cosHalfAngle = Math.cos((48 * Math.PI) / 180);
+        let hitCount = 0;
+        let hitBoss = false;
+        for (const enemy of this.enemies) {
+          if (enemy.hp <= 0 || Boolean(enemy.inSewer) !== Boolean(p.inSewer)) continue;
+          const dx = enemy.x - p.x;
+          const dz = enemy.z - p.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist <= reach + enemy.radius) {
+            const dot = dist > 0.01 ? (dx / dist) * nx + (dz / dist) * nz : 1.0;
+            if (dot >= cosHalfAngle || dist <= 1.65 + enemy.radius * 0.4) {
+              const wasAlive = enemy.hp > 0;
+              const isCenter = dist <= 2.75 + enemy.radius * 0.35 || dot >= 0.94;
+              const dealt = this.computeHitDamage(
+                p,
+                enemy,
+                (dmg * 1.15 + p.maxHp * 0.04) * (isCenter ? 1.75 : 1.2),
+              );
+              enemy.hp -= dealt;
+              enemy.hitFlash = 1.0;
+              enemy.slowTimer = Math.max(enemy.slowTimer ?? 0, 1.8 * durMult);
+              this.applyLifesteal(p, dealt);
+              this.applyEnemyDot(p, enemy);
+              this.creditOwnerKill(p, enemy, wasAlive);
+              hitCount += 1;
+              if (enemy.isBoss) hitBoss = true;
+              this.pendingEvents.push({
+                type: 'EnemyHit',
+                x: enemy.x,
+                z: enemy.z,
+                inSewer: enemy.inSewer,
+              });
+            }
+          }
+        }
+        if (hitCount > 0) {
+          const gain = hitBoss ? 3 : 2;
+          p.francisGraniteStacks = Math.min(
+            FRANCIS_MAX_GRANITE_STACKS,
+            (p.francisGraniteStacks ?? 0) + gain,
+          );
+        }
+        this.pendingEvents.push({
+          type: 'FrancisSeismicSlam',
+          x: p.x,
+          z: p.z,
+          yaw,
+          reach,
+          playerId: p.id,
+          inSewer: p.inSewer,
+        });
+        this.pendingEvents.push({
+          type: 'BielSkillCast',
+          skill,
+          character: char,
+          x: p.x,
+          z: p.z,
+          targetX: p.x + nx * reach,
+          targetZ: p.z + nz * reach,
+          yaw,
+          radius: reach,
+          playerId: p.id,
+          inSewer: p.inSewer,
+        });
+        return;
+      }
+
+      if (skill === 'estacaDeGelo') {
+        p.castAnimTimer = 0.44;
+        const shieldAmt = Math.round(p.maxHp * 0.26 + 22 + u.escudo * 12);
+        p.francisMountainShield = shieldAmt;
+        p.francisMountainSkinTimer = 4.5 * durMult;
+        this.pendingEvents.push({
+          type: 'BielSkillCast',
+          skill,
+          character: char,
+          x: p.x,
+          z: p.z,
+          targetX: p.x,
+          targetZ: p.z,
+          yaw,
+          radius: 3.8 * areaMult,
+          duration: p.francisMountainSkinTimer,
+          playerId: p.id,
+          inSewer: p.inSewer,
+        });
+        return;
+      }
+
+      if (skill === 'laminaDeAgua') {
+        p.castAnimTimer = 0.42;
+        const dashSpd = 21.5 * (1 + Math.min(0.35, u.impulso * 0.05));
+        p.francisTectonicDash = {
+          timer: 0.35,
+          vx: nx * dashSpd,
+          vz: nz * dashSpd,
+          yaw,
+          hitIds: [],
+          dmg: dmg + p.maxHp * 0.04,
+        };
+        this.pendingEvents.push({
+          type: 'HeroDash',
+          character: char,
+          x: p.x,
+          z: p.z,
+          yaw,
+          playerId: p.id,
+          inSewer: p.inSewer,
+        });
+        this.pendingEvents.push({
+          type: 'BielSkillCast',
+          skill,
+          character: char,
+          x: p.x,
+          z: p.z,
+          targetX: p.x + nx * 7.5,
+          targetZ: p.z + nz * 7.5,
+          yaw,
+          playerId: p.id,
+          inSewer: p.inSewer,
+        });
+        return;
+      }
+
+      // R — Despertar do Colosso
+      p.bielSkillCooldowns.chuvaDePedras = 0;
+      p.francisTectonicDash = null;
+      p.castAnimTimer = 0.65;
+      const baseProfileHp = CHAR_BASE.francis.hp;
+      const bonusHp = Math.max(0, p.maxHp - baseProfileHp);
+      const curHpRatio = Math.max(
+        0.05,
+        Math.min(1, p.hp / Math.max(1, p.maxHp)),
+      );
+      p.maxHp = baseProfileHp;
+      p.hp = Math.max(
+        1,
+        Math.min(baseProfileHp, Math.round(baseProfileHp * curHpRatio)),
+      );
+
+      const spawnDist = 2.4;
+      const [colX, colZ] = this.constrainActorPosition(
+        p.x,
+        p.z,
+        p.x + nx * spawnDist,
+        p.z + nz * spawnDist,
+        Boolean(p.inSewer),
+      );
+      const colossusMaxHp = Math.round(
+        baseProfileHp * 1.45 + bonusHp * 2.0 + u.poderArcano * 15,
+      );
+      const mountainActive = (p.francisMountainSkinTimer ?? 0) > 0;
+      const mountainCarryShield = Math.round(p.francisMountainShield ?? 0);
+      p.francisMountainShield = 0;
+      p.francisMountainSkinTimer = 0;
+      const duration = FRANCIS_COLOSSUS_DURATION * durMult;
+
+      p.francisColossus = {
+        active: true,
+        ownerId: p.id,
+        x: colX,
+        z: colZ,
+        yaw,
+        hp: colossusMaxHp,
+        maxHp: colossusMaxHp,
+        shield: mountainCarryShield,
+        maxShield: mountainCarryShield,
+        timer: duration,
+        maxDuration: duration,
+        transferredMaxHp: bonusHp,
+        armorBonus: FRANCIS_PASSIVE_ARMOR + u.armadura * 0.08 + (mountainActive ? 0.32 : 0),
+        resBonus: u.resistencia * 0.08 + (mountainActive ? 0.32 : 0),
+        fortalezaTimer: 0,
+        dashTimer: 0,
+        castAnimTimer: 0.45,
+        castSkillKind: null,
+        castAnimDuration: 0.45,
+        hurtFlash: 0,
+        comboStep: 0,
+        skillCooldowns: { bolaDeFogo: 0, estacaDeGelo: 0, laminaDeAgua: 0 },
+        inSewer: p.inSewer,
+      };
+      this.pendingEvents.push({
+        type: 'FrancisColossusAwaken',
+        x: p.x,
+        z: p.z,
+        colossusX: colX,
+        colossusZ: colZ,
+        playerId: p.id,
+        inSewer: p.inSewer,
+      });
+      this.pendingEvents.push({
+        type: 'BielSkillCast',
+        skill,
+        character: char,
+        x: p.x,
+        z: p.z,
+        targetX: colX,
+        targetZ: colZ,
+        yaw,
+        duration,
+        playerId: p.id,
+        inSewer: p.inSewer,
+      });
+      return;
+    }
+
     if ((p.bielSkillCooldowns[skill] ?? 0) > 0) return;
 
     p.yaw = yaw;
@@ -2473,6 +3129,34 @@ class CrossplayRoom {
     return false;
   }
 
+  private applyDamageToColossus(
+    p: ServerPlayer,
+    rawDamage: number,
+    isHeavyOrBoss: boolean,
+  ): void {
+    const col = p.francisColossus;
+    if (!col || !col.active || col.hp <= 0) return;
+    const armorBonus = col.armorBonus ?? FRANCIS_PASSIVE_ARMOR;
+    const resBonus = col.resBonus ?? 0;
+    const armorMult = 1 / (1 + armorBonus);
+    const resMult = isHeavyOrBoss ? 1 / (1 + resBonus) : 1 / (1 + resBonus * 0.5);
+    const fortalezaMult = (col.fortalezaTimer ?? 0) > 0 ? 0.55 : 1.0;
+    let dmg = Math.max(1, rawDamage * armorMult * resMult * fortalezaMult);
+    const colShield = col.shield ?? 0;
+    if (colShield > 0) {
+      const absorbed = Math.min(colShield, dmg);
+      col.shield = colShield - absorbed;
+      dmg -= absorbed;
+    }
+    if (dmg > 0) {
+      col.hp -= dmg;
+      col.hurtFlash = 1.0;
+      if (col.hp <= 0) {
+        this.recallFrancisColossus(p, true);
+      }
+    }
+  }
+
   private applyDamageToPlayer(
     p: ServerPlayer,
     rawDamage: number,
@@ -2480,14 +3164,51 @@ class CrossplayRoom {
   ): void {
     if (p.invulnTimer > 0 || p.hp <= 0) return;
     const u = p.upgrades;
-    const armorMult = 1 / (1 + u.armadura * 0.08);
-    const resMult = isHeavyOrBoss
-      ? 1 / (1 + u.resistencia * 0.08)
-      : 1 / (1 + u.resistencia * 0.04);
-    const buffMult = this.hasBuff(p, 'templo') ? 0.85 : 1.0;
-    let dmg = Math.max(1, rawDamage * armorMult * resMult * buffMult);
-    if (p.shield > 0) {
-      const absorbed = Math.min(p.shield, dmg);
+    const isFrancis = p.character === 'francis';
+    const colActive = isFrancis && Boolean(p.francisColossus?.active);
+
+    const armorScale = colActive
+      ? 0
+      : u.armadura * 0.08 + (isFrancis ? FRANCIS_PASSIVE_ARMOR : 0);
+    const resScale = colActive
+      ? 0
+      : isHeavyOrBoss
+        ? u.resistencia * 0.08
+        : u.resistencia * 0.04;
+    const armorMult = 1 / (1 + armorScale);
+    const resMult = 1 / (1 + resScale);
+    const mountainResMult =
+      isFrancis && !colActive && (p.francisMountainSkinTimer ?? 0) > 0 ? 0.68 : 1.0;
+    const exhaustionMult =
+      isFrancis && (p.francisExhaustionTimer ?? 0) > 0 ? 1.4 : 1.0;
+    const buffMult = colActive ? 1.0 : this.hasBuff(p, 'templo') ? 0.85 : 1.0;
+    let dmg = Math.max(
+      1,
+      rawDamage * armorMult * resMult * mountainResMult * exhaustionMult * buffMult,
+    );
+
+    if (isFrancis && !colActive) {
+      p.francisGraniteStacks = Math.min(
+        FRANCIS_MAX_GRANITE_STACKS,
+        (p.francisGraniteStacks ?? 0) + 1,
+      );
+    }
+
+    const mountainShield = !colActive ? (p.francisMountainShield ?? 0) : 0;
+    if (mountainShield > 0) {
+      const absorbed = Math.min(mountainShield, dmg);
+      p.francisMountainShield = mountainShield - absorbed;
+      dmg -= absorbed;
+      if ((p.francisMountainShield ?? 0) <= 0) {
+        p.francisMountainShield = 0;
+        p.francisMountainSkinTimer = 0;
+        this.triggerFrancisMountainShatter(p);
+      }
+    }
+
+    const curShield = colActive ? 0 : p.shield;
+    if (curShield > 0) {
+      const absorbed = Math.min(curShield, dmg);
       p.shield -= absorbed;
       dmg -= absorbed;
     }
@@ -2544,8 +3265,232 @@ class CrossplayRoom {
           .map((b) => ({ ...b, remaining: b.remaining - dt }))
           .filter((b) => b.remaining > 0);
       }
+      if ((p.francisExhaustionTimer ?? 0) > 0) {
+        p.francisExhaustionTimer = Math.max(0, (p.francisExhaustionTimer ?? 0) - dt);
+      }
+      if ((p.francisMountainSkinTimer ?? 0) > 0) {
+        p.francisMountainSkinTimer = Math.max(0, (p.francisMountainSkinTimer ?? 0) - dt);
+        if (
+          p.francisMountainSkinTimer === 0 &&
+          (p.francisMountainShield ?? 0) > 0
+        ) {
+          p.francisMountainShield = 0;
+          this.triggerFrancisMountainShatter(p);
+        }
+      }
 
-      if (p.dashTimer > 0) {
+      const activeCol =
+        p.character === 'francis' && p.francisColossus?.active
+          ? p.francisColossus
+          : null;
+
+      if (activeCol) {
+        p.velX = 0;
+        p.velZ = 0;
+        p.dashTimer = 0;
+        p.francisTectonicDash = null;
+
+        activeCol.timer = Math.max(0, activeCol.timer - dt);
+        if ((activeCol.fortalezaTimer ?? 0) > 0) {
+          activeCol.fortalezaTimer = Math.max(0, (activeCol.fortalezaTimer ?? 0) - dt);
+        }
+        if ((activeCol.castAnimTimer ?? 0) > 0) {
+          activeCol.castAnimTimer = Math.max(0, (activeCol.castAnimTimer ?? 0) - dt);
+        }
+        if ((activeCol.hurtFlash ?? 0) > 0) {
+          activeCol.hurtFlash = Math.max(0, (activeCol.hurtFlash ?? 0) - dt * 3);
+        }
+        if (activeCol.skillCooldowns) {
+          activeCol.skillCooldowns.bolaDeFogo = Math.max(
+            0,
+            activeCol.skillCooldowns.bolaDeFogo - dt,
+          );
+          activeCol.skillCooldowns.estacaDeGelo = Math.max(
+            0,
+            activeCol.skillCooldowns.estacaDeGelo - dt,
+          );
+          activeCol.skillCooldowns.laminaDeAgua = Math.max(
+            0,
+            activeCol.skillCooldowns.laminaDeAgua - dt,
+          );
+        }
+
+        if ((activeCol.dashTimer ?? 0) > 0) {
+          activeCol.dashTimer = Math.max(0, (activeCol.dashTimer ?? 0) - dt);
+          const [cx, cz] = this.constrainActorPosition(
+            activeCol.x,
+            activeCol.z,
+            activeCol.x + (activeCol.dashVx ?? 0) * dt,
+            activeCol.z + (activeCol.dashVz ?? 0) * dt,
+            Boolean(activeCol.inSewer),
+          );
+          activeCol.x = cx;
+          activeCol.z = cz;
+          const dashSpd = Math.max(1, Math.hypot(activeCol.dashVx ?? 0, activeCol.dashVz ?? 0));
+          const dnx = (activeCol.dashVx ?? 0) / dashSpd;
+          const dnz = (activeCol.dashVz ?? 0) / dashSpd;
+          const hitList = (p.francisColossusDashHitIds ??= []);
+          for (const enemy of this.enemies) {
+            if (enemy.hp <= 0 || Boolean(enemy.inSewer) !== Boolean(activeCol.inSewer)) continue;
+            if (hitList.includes(enemy.id)) continue;
+            if (Math.hypot(enemy.x - activeCol.x, enemy.z - activeCol.z) <= enemy.radius + 1.45) {
+              hitList.push(enemy.id);
+              const wasAlive = enemy.hp > 0;
+              const dealt = this.computeHitDamage(
+                p,
+                enemy,
+                (this.getEffectiveDamage(p) + activeCol.maxHp * 0.04) * 0.9,
+              );
+              enemy.hp -= dealt;
+              enemy.hitFlash = 1.0;
+              this.creditOwnerKill(p, enemy, wasAlive);
+              if (!enemy.isBoss) {
+                const sideX = -dnz;
+                const sideZ = dnx;
+                const sign =
+                  (enemy.x - activeCol.x) * sideX + (enemy.z - activeCol.z) * sideZ >= 0 ? 1 : -1;
+                enemy.x += sideX * sign * 1.4 + dnx * 0.8;
+                enemy.z += sideZ * sign * 1.4 + dnz * 0.8;
+              }
+            }
+          }
+          if (activeCol.dashTimer === 0) {
+            this.triggerColossusQuake(
+              p,
+              activeCol.x,
+              activeCol.z,
+              4.2,
+              this.getEffectiveDamage(p) * 1.2 + activeCol.maxHp * 0.05,
+              Boolean(activeCol.inSewer),
+            );
+            p.francisColossusDashHitIds = [];
+          }
+        } else {
+          const moveLen = Math.hypot(p.moveX, p.moveZ);
+          if (moveLen > 0.001) {
+            const spd = this.getColossusEffectiveSpeed(p);
+            const nx = p.moveX / moveLen;
+            const nz = p.moveZ / moveLen;
+            const [cx, cz] = this.constrainActorPosition(
+              activeCol.x,
+              activeCol.z,
+              activeCol.x + nx * spd * dt,
+              activeCol.z + nz * spd * dt,
+              Boolean(activeCol.inSewer),
+            );
+            activeCol.x = cx;
+            activeCol.z = cz;
+            if ((activeCol.castAnimTimer ?? 0) <= 0) {
+              activeCol.yaw = Math.atan2(nx, nz);
+            }
+          }
+        }
+
+        if (activeCol.timer <= 0) {
+          this.recallFrancisColossus(p, false);
+        }
+      } else if (p.francisTectonicDash) {
+        const dash = p.francisTectonicDash;
+        dash.timer = Math.max(0, dash.timer - dt);
+        const rawNextX = p.x + dash.vx * dt;
+        const rawNextZ = p.z + dash.vz * dt;
+        const [cx, cz] = this.constrainPosition(
+          rawNextX,
+          rawNextZ,
+          p.z,
+          p.x,
+          p.inSewer,
+        );
+        const hitWall = Math.hypot(cx - rawNextX, cz - rawNextZ) > 0.08;
+        p.x = cx;
+        p.z = cz;
+        p.velX = 0;
+        p.velZ = 0;
+
+        const dashSpd = Math.max(1, Math.hypot(dash.vx, dash.vz));
+        const dnx = dash.vx / dashSpd;
+        const dnz = dash.vz / dashSpd;
+        let stoppedByBoss = false;
+
+        for (const enemy of this.enemies) {
+          if (enemy.hp <= 0 || Boolean(enemy.inSewer) !== Boolean(p.inSewer)) continue;
+          if (Math.hypot(enemy.x - cx, enemy.z - cz) <= enemy.radius + 1.15) {
+            if (enemy.isBoss) {
+              const wasAlive = enemy.hp > 0;
+              const dealt = this.computeHitDamage(p, enemy, dash.dmg * 1.55);
+              enemy.hp -= dealt;
+              enemy.hitFlash = 1.0;
+              this.applyLifesteal(p, dealt);
+              this.creditOwnerKill(p, enemy, wasAlive);
+              this.pendingEvents.push({
+                type: 'EnemyHit',
+                x: enemy.x,
+                z: enemy.z,
+                inSewer: enemy.inSewer,
+              });
+              this.pendingEvents.push({
+                type: 'FrancisTectonicCrash',
+                x: cx,
+                z: cz,
+                radius: 3.4,
+                wallHit: false,
+                playerId: p.id,
+                inSewer: p.inSewer,
+              });
+              stoppedByBoss = true;
+              break;
+            }
+            if (!dash.hitIds.includes(enemy.id)) {
+              dash.hitIds.push(enemy.id);
+              const wasAlive = enemy.hp > 0;
+              const dealt = this.computeHitDamage(p, enemy, dash.dmg * 0.78);
+              enemy.hp -= dealt;
+              enemy.hitFlash = 1.0;
+              this.applyLifesteal(p, dealt);
+              this.creditOwnerKill(p, enemy, wasAlive);
+              const sideX = -dnz;
+              const sideZ = dnx;
+              const sign =
+                (enemy.x - cx) * sideX + (enemy.z - cz) * sideZ >= 0 ? 1 : -1;
+              enemy.x += sideX * sign * 1.5 + dnx * 0.9;
+              enemy.z += sideZ * sign * 1.5 + dnz * 0.9;
+              this.pendingEvents.push({
+                type: 'EnemyHit',
+                x: enemy.x,
+                z: enemy.z,
+                inSewer: enemy.inSewer,
+              });
+            }
+          }
+        }
+
+        if (hitWall) {
+          const boomRadius = 4.2 * (1 + u.areaDeEfeito * 0.12) * 1.15;
+          for (const enemy of this.enemies) {
+            if (enemy.hp <= 0 || Boolean(enemy.inSewer) !== Boolean(p.inSewer)) continue;
+            if (Math.hypot(enemy.x - cx, enemy.z - cz) <= boomRadius + enemy.radius) {
+              const wasAlive = enemy.hp > 0;
+              const dealt = this.computeHitDamage(p, enemy, dash.dmg * 1.25);
+              enemy.hp -= dealt;
+              enemy.hitFlash = 1.0;
+              this.applyLifesteal(p, dealt);
+              this.creditOwnerKill(p, enemy, wasAlive);
+            }
+          }
+          this.pendingEvents.push({
+            type: 'FrancisTectonicCrash',
+            x: cx,
+            z: cz,
+            radius: boomRadius,
+            wallHit: true,
+            playerId: p.id,
+            inSewer: p.inSewer,
+          });
+          p.francisTectonicDash = null;
+        } else if (stoppedByBoss || dash.timer <= 0) {
+          p.francisTectonicDash = null;
+        }
+      } else if (p.dashTimer > 0) {
         p.dashTimer = Math.max(0, p.dashTimer - dt);
         const [cx, cz] = this.constrainPosition(
           p.x + p.dashVx * dt,
@@ -3247,7 +4192,9 @@ class CrossplayRoom {
         let bestDist = 20.0;
         for (const p of playerList) {
           if (Boolean(p.inSewer) !== Boolean(enemy.inSewer)) continue;
-          const d = Math.hypot(p.x - enemy.x, p.z - enemy.z);
+          const px = p.francisColossus?.active ? p.francisColossus.x : p.x;
+          const pz = p.francisColossus?.active ? p.francisColossus.z : p.z;
+          const d = Math.hypot(px - enemy.x, pz - enemy.z);
           if (d < bestDist) {
             bestDist = d;
             killer = p;
@@ -3442,12 +4389,28 @@ class CrossplayRoom {
           continue;
         }
         let hitPlayer: ServerPlayer | null = null;
+        let hitColossusOwner: ServerPlayer | null = null;
         for (const p of playerList) {
+          const col = p.francisColossus;
+          if (col?.active && Boolean(col.inSewer) === Boolean(proj.inSewer)) {
+            if (Math.hypot(proj.x - col.x, proj.z - col.z) <= proj.radius + 0.95) {
+              hitColossusOwner = p;
+              break;
+            }
+          }
           if (Boolean(p.inSewer) !== Boolean(proj.inSewer)) continue;
           if (Math.hypot(proj.x - p.x, proj.z - p.z) <= proj.radius + 0.45) {
             hitPlayer = p;
             break;
           }
+        }
+        if (hitColossusOwner) {
+          this.applyDamageToColossus(
+            hitColossusOwner,
+            proj.damage,
+            proj.kind.startsWith('boss_') || proj.kind === 'runic',
+          );
+          continue;
         }
         if (hitPlayer) {
           this.applyDamageToPlayer(
@@ -3488,14 +4451,18 @@ class CrossplayRoom {
               owner.yaw = Math.atan2(cdx / cdist, cdz / cdist);
             }
           }
+          const isHeavyTel =
+            tel.kind === 'void_rupture' || tel.kind === 'abyssal_nova';
           for (const p of playerList) {
+            const col = p.francisColossus;
+            if (col?.active && Boolean(col.inSewer) === Boolean(tel.inSewer)) {
+              if (Math.hypot(col.x - tel.x, col.z - tel.z) <= tel.radius + 0.85) {
+                this.applyDamageToColossus(p, tel.damage, isHeavyTel);
+              }
+            }
             if (Boolean(p.inSewer) !== Boolean(tel.inSewer)) continue;
             if (Math.hypot(p.x - tel.x, p.z - tel.z) <= tel.radius + 0.35) {
-              this.applyDamageToPlayer(
-                p,
-                tel.damage,
-                tel.kind === 'void_rupture' || tel.kind === 'abyssal_nova',
-              );
+              this.applyDamageToPlayer(p, tel.damage, isHeavyTel);
             }
           }
         } else {
@@ -3603,27 +4570,45 @@ class CrossplayRoom {
       const nightDmgMult = nightActive ? 1.15 : 1.0;
       const nightCdMult = nightActive ? 0.8 : 1.0;
 
-      let targetPlayer: ServerPlayer | null = null;
+      let targetCoord: {
+        x: number;
+        z: number;
+        player: ServerPlayer;
+        isColossus: boolean;
+      } | null = null;
       let bestDist = aggroRadius;
       for (const p of playerList) {
-        if (Boolean(p.inSewer) !== Boolean(enemy.inSewer)) continue;
-        const distAltar = p.inSewer
-          ? Infinity
-          : Math.hypot(p.x - ALTAR_POS.x, p.z - ALTAR_POS.z);
-        const eligible = enemy.inSewer
-          ? true
-          : enemy.zone === 1
-            ? distAltar > ALTAR_RADIUS + 2.5 && p.z > -24.5
-            : enemy.zone === 2
-              ? p.z <= -24.5 && p.z > -91.5
-              : enemy.zone === 3
-                ? p.z <= -91.5 && p.z > -187.5
-                : this.getZoneFromCoords(p.x, p.z) === enemy.zone;
-        if (!eligible) continue;
-        const d = Math.hypot(p.x - enemy.x, p.z - enemy.z);
-        if (d < bestDist) {
-          bestDist = d;
-          targetPlayer = p;
+        const candidates: Array<{ x: number; z: number; inSewer: boolean; isColossus: boolean }> = [
+          { x: p.x, z: p.z, inSewer: Boolean(p.inSewer), isColossus: false },
+        ];
+        if (p.francisColossus?.active) {
+          candidates.push({
+            x: p.francisColossus.x,
+            z: p.francisColossus.z,
+            inSewer: Boolean(p.francisColossus.inSewer),
+            isColossus: true,
+          });
+        }
+        for (const cand of candidates) {
+          if (cand.inSewer !== Boolean(enemy.inSewer)) continue;
+          const distAltar = cand.inSewer
+            ? Infinity
+            : Math.hypot(cand.x - ALTAR_POS.x, cand.z - ALTAR_POS.z);
+          const eligible = enemy.inSewer
+            ? true
+            : enemy.zone === 1
+              ? distAltar > ALTAR_RADIUS + 2.5 && cand.z > -24.5
+              : enemy.zone === 2
+                ? cand.z <= -24.5 && cand.z > -91.5
+                : enemy.zone === 3
+                  ? cand.z <= -91.5 && cand.z > -187.5
+                  : this.getZoneFromCoords(cand.x, cand.z) === enemy.zone;
+          if (!eligible) continue;
+          const d = Math.hypot(cand.x - enemy.x, cand.z - enemy.z);
+          if (d < bestDist) {
+            bestDist = d;
+            targetCoord = { x: cand.x, z: cand.z, player: p, isColossus: cand.isColossus };
+          }
         }
       }
 
@@ -3639,20 +4624,20 @@ class CrossplayRoom {
         const isRangedKind =
           !enemy.isBoss &&
           (enemy.kind === 'EspectroAmetista' || enemy.kind === 'SentinelaRunica');
-        const tx = targetPlayer ? targetPlayer.x : enemy.homeX;
-        const tz = targetPlayer ? targetPlayer.z : enemy.homeZ;
+        const tx = targetCoord ? targetCoord.x : enemy.homeX;
+        const tz = targetCoord ? targetCoord.z : enemy.homeZ;
         const tdx = tx - enemy.x;
         const tdz = tz - enemy.z;
         const tdist = Math.hypot(tdx, tdz);
 
-        if (targetPlayer && isRangedKind && bestDist < 4.8) {
+        if (targetCoord && isRangedKind && bestDist < 4.8) {
           const bvx = -tdx / Math.max(0.05, tdist);
           const bvz = -tdz / Math.max(0.05, tdist);
           const moveScale = (enemy.slowTimer ?? 0) > 0 ? 0.55 : 1.0;
           enemy.x += bvx * enemy.speed * 0.72 * nightSpeedMult * moveScale * dt;
           enemy.z += bvz * enemy.speed * 0.72 * nightSpeedMult * moveScale * dt;
           enemy.yaw = Math.atan2(tdx, tdz);
-        } else if (tdist > (isRangedKind && targetPlayer ? 6.2 : 0.45)) {
+        } else if (tdist > (isRangedKind && targetCoord ? 6.2 : 0.45)) {
           const vx = tdx / tdist;
           const vz = tdz / tdist;
           const moveScale = (enemy.slowTimer ?? 0) > 0 ? 0.55 : 1.0;
@@ -3704,24 +4689,33 @@ class CrossplayRoom {
         enemy.z = ez;
       }
 
-      if (targetPlayer && (enemy.actionCooldown ?? 0) <= 0) {
+      if (targetCoord && (enemy.actionCooldown ?? 0) <= 0) {
         this.triggerEnemyCombatAction(
           enemy,
-          targetPlayer.x,
-          targetPlayer.z,
+          targetCoord.x,
+          targetCoord.z,
           bestDist,
           nightDmgMult,
           nightCdMult,
         );
       }
 
-      if (targetPlayer && bestDist <= enemy.radius + 0.65 && enemy.attackTimer <= 0) {
+      const contactReach = enemy.radius + (targetCoord?.isColossus ? 1.05 : 0.65);
+      if (targetCoord && bestDist <= contactReach && enemy.attackTimer <= 0) {
         enemy.attackTimer = 0.85 * nightCdMult;
-        this.applyDamageToPlayer(
-          targetPlayer,
-          enemy.contactDamage * nightDmgMult,
-          enemy.isBoss || enemy.zone >= 2,
-        );
+        if (targetCoord.isColossus) {
+          this.applyDamageToColossus(
+            targetCoord.player,
+            enemy.contactDamage * nightDmgMult,
+            enemy.isBoss || enemy.zone >= 2,
+          );
+        } else {
+          this.applyDamageToPlayer(
+            targetCoord.player,
+            enemy.contactDamage * nightDmgMult,
+            enemy.isBoss || enemy.zone >= 2,
+          );
+        }
       }
     }
 
@@ -3740,6 +4734,12 @@ class CrossplayRoom {
 
     for (const p of this.players.values()) {
       if (p.hp <= 0) {
+        if (p.francisColossus?.active) {
+          this.recallFrancisColossus(p, false, true);
+        }
+        p.francisTectonicDash = null;
+        p.francisMountainShield = 0;
+        p.francisMountainSkinTimer = 0;
         if (p.upgrades.ressurgimento > 0 && p.reviveReady) {
           p.reviveReady = false;
           const revivePct = Math.min(
@@ -3756,6 +4756,7 @@ class CrossplayRoom {
           p.reviveReady = p.upgrades.ressurgimento > 0;
           p.inSewer = false;
           p.dashTimer = 0;
+          p.francisExhaustionTimer = 0;
           if (p.returnPoint === 'cidade') {
             p.x = CITY_ALTAR_POS.x;
             p.z = CITY_ALTAR_POS.z + 3.2;
@@ -4817,12 +5818,28 @@ class CrossplayRoom {
         remaining: Number(b.remaining.toFixed(1)),
       })),
       inSewer: p.inSewer,
-      bielSkillCooldowns: {
-        bolaDeFogo: Number((p.bielSkillCooldowns.bolaDeFogo ?? 0).toFixed(1)),
-        estacaDeGelo: Number((p.bielSkillCooldowns.estacaDeGelo ?? 0).toFixed(1)),
-        laminaDeAgua: Number((p.bielSkillCooldowns.laminaDeAgua ?? 0).toFixed(1)),
-        chuvaDePedras: Number((p.bielSkillCooldowns.chuvaDePedras ?? 0).toFixed(1)),
-      },
+      bielSkillCooldowns:
+        p.character === 'francis' && p.francisColossus?.active
+          ? {
+              bolaDeFogo: Number(
+                (p.francisColossus.skillCooldowns?.bolaDeFogo ?? 0).toFixed(1),
+              ),
+              estacaDeGelo: Number(
+                (p.francisColossus.skillCooldowns?.estacaDeGelo ?? 0).toFixed(1),
+              ),
+              laminaDeAgua: Number(
+                (p.francisColossus.skillCooldowns?.laminaDeAgua ?? 0).toFixed(1),
+              ),
+              chuvaDePedras: Number(
+                (p.bielSkillCooldowns.chuvaDePedras ?? 0).toFixed(1),
+              ),
+            }
+          : {
+              bolaDeFogo: Number((p.bielSkillCooldowns.bolaDeFogo ?? 0).toFixed(1)),
+              estacaDeGelo: Number((p.bielSkillCooldowns.estacaDeGelo ?? 0).toFixed(1)),
+              laminaDeAgua: Number((p.bielSkillCooldowns.laminaDeAgua ?? 0).toFixed(1)),
+              chuvaDePedras: Number((p.bielSkillCooldowns.chuvaDePedras ?? 0).toFixed(1)),
+            },
       bielSkillRecast: this.getPlayerBielSkillRecast(p),
       unlockedSkills: p.unlockedSkills,
       equippedSkills: p.equippedSkills,
@@ -4837,6 +5854,30 @@ class CrossplayRoom {
       quests: p.quests,
       returnPoint: p.returnPoint,
       zone: p.inSewer ? 4 : this.getZoneFromCoords(p.x, p.z),
+      francisGraniteStacks:
+        p.character === 'francis' ? (p.francisGraniteStacks ?? 0) : undefined,
+      francisMountainSkinTimer:
+        p.character === 'francis' && (p.francisMountainSkinTimer ?? 0) > 0
+          ? Number((p.francisMountainSkinTimer ?? 0).toFixed(1))
+          : undefined,
+      francisMountainShield:
+        p.character === 'francis' && (p.francisMountainShield ?? 0) > 0
+          ? Math.ceil(p.francisMountainShield ?? 0)
+          : undefined,
+      francisExhaustionTimer:
+        p.character === 'francis' && (p.francisExhaustionTimer ?? 0) > 0
+          ? Number((p.francisExhaustionTimer ?? 0).toFixed(1))
+          : undefined,
+      francisColossus:
+        p.character === 'francis' && p.francisColossus?.active
+          ? {
+              ...p.francisColossus,
+              hp: Math.max(0, Math.ceil(p.francisColossus.hp)),
+              maxHp: Math.ceil(p.francisColossus.maxHp),
+              shield: Math.ceil(p.francisColossus.shield ?? 0),
+              timer: Number(Math.max(0, p.francisColossus.timer).toFixed(1)),
+            }
+          : null,
     }));
 
     for (const p of this.players.values()) {

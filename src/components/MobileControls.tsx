@@ -3,16 +3,18 @@ import {
   BookOpen,
   DoorOpen,
   Flame,
+  Hammer,
   Hourglass,
   Mountain,
   Orbit,
+  Shield,
   Snowflake,
   Sparkles,
   Sprout,
   Waves,
   Wind,
 } from 'lucide-react';
-import { getHeroSkillMeta } from '../game/bielSkills';
+import { getEffectiveHeroSkillMeta } from '../game/bielSkills';
 import {
   BielSkillCooldowns,
   BielSkillId,
@@ -26,6 +28,7 @@ interface MobileControlsProps {
   character?: CharacterId;
   bielSkillCooldowns?: BielSkillCooldowns;
   bielSkillRecast?: BielSkillRecastState;
+  francisColossusActive?: boolean;
   equippedBielSkills?: BielSkillId[];
   onUseBielSkill?: (skill: BielSkillId) => void;
   dashCooldown?: number;
@@ -36,7 +39,11 @@ interface MobileControlsProps {
   rotatedLandscape?: boolean;
 }
 
-function getMobileSkillStyle(skill: BielSkillId, character: CharacterId) {
+function getMobileSkillStyle(
+  skill: BielSkillId,
+  character: CharacterId,
+  francisColossusActive = false,
+) {
   if (character === 'biel') {
     switch (skill) {
       case 'bolaDeFogo':
@@ -62,6 +69,35 @@ function getMobileSkillStyle(skill: BielSkillId, character: CharacterId) {
           icon: <BookOpen className="w-4 h-4 text-violet-300" />,
           readyClass:
             'bg-violet-950/90 active:bg-violet-800 border-violet-400/80 text-violet-100',
+        };
+    }
+  }
+  if (character === 'francis') {
+    switch (skill) {
+      case 'bolaDeFogo':
+        return {
+          icon: <Hammer className="w-4 h-4 text-amber-300" />,
+          readyClass: francisColossusActive
+            ? 'bg-orange-950/90 active:bg-orange-800 border-amber-400/90 text-amber-100'
+            : 'bg-amber-950/90 active:bg-amber-800 border-amber-400/80 text-amber-100',
+        };
+      case 'estacaDeGelo':
+        return {
+          icon: <Shield className="w-4 h-4 text-yellow-300" />,
+          readyClass:
+            'bg-stone-900/95 active:bg-stone-800 border-amber-400/80 text-amber-100',
+        };
+      case 'laminaDeAgua':
+        return {
+          icon: <Wind className="w-4 h-4 text-orange-300" />,
+          readyClass:
+            'bg-orange-950/90 active:bg-orange-800 border-orange-400/80 text-orange-100',
+        };
+      case 'chuvaDePedras':
+        return {
+          icon: <Mountain className="w-4 h-4 text-amber-300" />,
+          readyClass:
+            'bg-amber-950/90 active:bg-amber-800 border-amber-400/80 text-amber-100',
         };
     }
   }
@@ -98,7 +134,16 @@ function getMobileRecastLabel(
   character: CharacterId,
   recast?: BielSkillRecastState,
 ): string | null {
-  if (character !== 'biel' || !recast) return null;
+  if (!recast) return null;
+  if (character === 'francis') {
+    if (skill === 'chuvaDePedras' && recast.francisColossusActive) {
+      return recast.francisColossusRemaining !== undefined
+        ? `Recolher ${recast.francisColossusRemaining.toFixed(0)}s`
+        : 'Recolher';
+    }
+    return null;
+  }
+  if (character !== 'biel') return null;
   if (skill === 'bolaDeFogo' && recast.seedActive) return 'Reativar';
   if (skill === 'estacaDeGelo' && recast.portalAwaitingB) return 'Portal B';
   if (skill === 'laminaDeAgua' && recast.temporalActive) {
@@ -115,6 +160,7 @@ export function MobileControls({
   character = 'biel',
   bielSkillCooldowns,
   bielSkillRecast,
+  francisColossusActive = false,
   equippedBielSkills = [],
   onUseBielSkill,
   dashCooldown = 0,
@@ -206,7 +252,15 @@ export function MobileControls({
         {bielSkillCooldowns && onUseBielSkill && equippedBielSkills.length > 0 && (
           <div className="grid grid-cols-2 gap-2">
             {equippedBielSkills.slice(0, 4).map((skillId, slotIdx) => {
-              const meta = getHeroSkillMeta(character, skillId);
+              const colActive =
+                francisColossusActive ||
+                (character === 'francis' &&
+                  Boolean(bielSkillRecast?.francisColossusActive));
+              const meta = getEffectiveHeroSkillMeta(
+                character,
+                skillId,
+                colActive,
+              );
               const cd = bielSkillCooldowns[skillId] ?? 0;
               const recastLabel = getMobileRecastLabel(
                 skillId,
@@ -214,7 +268,7 @@ export function MobileControls({
                 bielSkillRecast,
               );
               const ready = cd <= 0 || recastLabel !== null;
-              const style = getMobileSkillStyle(skillId, character);
+              const style = getMobileSkillStyle(skillId, character, colActive);
               return (
                 <button
                   key={skillId}

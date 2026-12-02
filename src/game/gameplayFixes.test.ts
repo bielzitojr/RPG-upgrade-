@@ -13,7 +13,7 @@ import {
   getBossHudTitle,
 } from './rustEngineBridge';
 import { createInitialUpgrades, getUpgradeCost } from './upgrades';
-import { CharacterId } from './types';
+import { CharacterId, FrancisColossusState } from './types';
 import {
   ALTAR_POS,
   SEWER_BOUNDS,
@@ -689,5 +689,225 @@ test('Biel W (portais), E (retorno temporal sem curar) e todas as 4 correlaçõe
   assert.ok((rEnemy.suspendTimer ?? 0) > 0, 'Tese Completa suspende o inimigo');
   assert.ok(portalTwinEnemy.hp < twinHpBefore, 'Portal dentro do R deve ecoar a ruptura na outra ponta');
 });
+
+test('Francis passiva Coração de Granito: +50 HP, escala por vida máxima, 5 acúmulos curam e causam dano bônus', () => {
+  const world = new RustMirroredGameWorld('francis');
+  assert.equal(
+    world.biel.maxHp,
+    CHARACTERS.francis.baseHp + 50,
+    'Francis deve iniciar com +50 de Vida Máxima da passiva',
+  );
+
+  // Compra todas as skills para liberar testes diretos
+  world.biel.unlockedSkills = ['bolaDeFogo', 'estacaDeGelo', 'laminaDeAgua', 'chuvaDePedras'];
+  world.biel.equippedSkills = ['bolaDeFogo', 'estacaDeGelo', 'laminaDeAgua', 'chuvaDePedras'];
+
+  // Inimigo próximo para receber ataque básico normal vs ataque com 5 acúmulos
+  const target = world.enemies.find((e) => e.zone === 1 && !e.isBoss)!;
+  target.x = world.biel.x + 1.6;
+  target.z = world.biel.z;
+  target.hp = 2000;
+  target.maxHp = 2000;
+  world.biel.attackCooldown = 0;
+  assert.equal(world.performBasicAttack(1, 0), true);
+  const normalDealt = 2000 - target.hp;
+  assert.ok(
+    normalDealt > CHARACTERS.francis.baseDamage,
+    'Ataque básico de Francis deve causar dano adicional pela vida máxima',
+  );
+
+  // Reduz HP e acumula 5 fragmentos de granito via Q / dano recebido
+  world.biel.hp = world.biel.maxHp - 40;
+  world.biel.francisGraniteStacks = 5;
+  world.biel.attackCooldown = 0;
+  const hpBeforeBurst = world.biel.hp;
+  const enemyHpBeforeBurst = target.hp;
+  assert.equal(world.performBasicAttack(1, 0), true);
+  const burstDealt = enemyHpBeforeBurst - target.hp;
+  assert.equal(world.biel.francisGraniteStacks, 0, '5 fragmentos são consumidos no ataque básico');
+  assert.ok(burstDealt > normalDealt * 1.4, 'Golpe com 5 fragmentos deve causar dano extra significativo');
+  assert.ok(world.biel.hp > hpBeforeBurst, 'Golpe com 5 fragmentos deve curar Francis');
+  assert.ok(
+    world.events.some((e) => e.type === 'FrancisGraniteBurst'),
+    'Deve emitir FrancisGraniteBurst ao consumir 5 fragmentos',
+  );
+});
+
+test('Francis Q Impacto Sísmico: cone com dano bônus no centro, lentidão e acúmulos de granito', () => {
+  const world = new RustMirroredGameWorld('francis');
+  world.biel.unlockedSkills = ['bolaDeFogo'];
+  world.biel.equippedSkills = ['bolaDeFogo'];
+  world.biel.francisGraniteStacks = 0;
+
+  const mobs = world.enemies.filter((e) => e.zone === 1 && !e.isBoss);
+  assert.ok(mobs.length >= 2);
+  const centerMob = mobs[0];
+  const edgeMob = mobs[1];
+  centerMob.hp = 1000;
+  centerMob.maxHp = 1000;
+  edgeMob.hp = 1000;
+  edgeMob.maxHp = 1000;
+
+  // Center mob bem na frente (dist 2.0), edge mob na borda lateral do cone (~32 graus, dist 4.5)
+  centerMob.x = world.biel.x + 2.0;
+  centerMob.z = world.biel.z;
+  edgeMob.x = world.biel.x + 3.8;
+  edgeMob.z = world.biel.z + 2.4;
+
+  assert.equal(world.useBielSkill('bolaDeFogo', 1, 0, 4), true);
+  const dmgCenter = 1000 - centerMob.hp;
+  const dmgEdge = 1000 - edgeMob.hp;
+  assert.ok(dmgCenter > dmgEdge && dmgEdge > 0, 'Centro do Impacto Sísmico deve causar mais dano que a borda');
+  assert.ok((centerMob.slowTimer ?? 0) > 0, 'Inimigo atingido pelo Q deve sofrer lentidão');
+  assert.ok((world.biel.francisGraniteStacks ?? 0) >= 2, 'Acertar campeão/inimigo no Q concede fragmentos de granito');
+  assert.ok(world.events.some((e) => e.type === 'FrancisSeismicSlam'));
+});
+
+test('Francis W Pele da Montanha e E Investida Tectônica: escudo, resistência, estilhaço e colisão com parede/chefe', () => {
+  const world = new RustMirroredGameWorld('francis');
+  world.biel.unlockedSkills = ['estacaDeGelo', 'laminaDeAgua'];
+  world.biel.equippedSkills = ['estacaDeGelo', 'laminaDeAgua'];
+
+  // W: Pele da Montanha concede escudo, reduz dano e explode quando acaba
+  world.biel.x = 0;
+  world.biel.z = -5;
+  const enemy = world.enemies.find((e) => e.zone === 1 && !e.isBoss)!;
+  enemy.x = world.biel.x + 1.5;
+  enemy.z = world.biel.z;
+  enemy.hp = 1000;
+  enemy.maxHp = 1000;
+
+  assert.equal(world.useBielSkill('estacaDeGelo', 1, 0, 1), true);
+  assert.ok((world.biel.francisMountainShield ?? 0) > 0, 'W deve conceder escudo temporário');
+  assert.ok((world.biel.francisMountainSkinTimer ?? 0) > 0, 'W deve ativar resistência temporária');
+
+  // Avança tempo até W expirar e liberar fragmentos de pedra
+  for (let i = 0; i < 120; i++) {
+    world.tick(0.05, 0, 0);
+  }
+  assert.ok(enemy.hp < 1000, 'Ao encerrar Pele da Montanha, fragmentos devem causar dano leve ao redor');
+
+  // E: Investida Tectônica colide com parede e explode pedras
+  world.biel.x = 20.5; // próximo da borda leste da Clareira (~21.5)
+  world.biel.z = 0;
+  enemy.x = 21.0;
+  enemy.z = 0;
+  const hpBeforeWall = enemy.hp;
+  assert.equal(world.useBielSkill('laminaDeAgua', 1, 0, 6), true);
+  let wallEventSeen = false;
+  for (let i = 0; i < 12; i++) {
+    world.tick(0.05, 0, 0);
+    if (world.events.some((e) => e.type === 'FrancisTectonicCrash' && e.wallHit === true)) {
+      wallEventSeen = true;
+    }
+  }
+  assert.equal(wallEventSeen, true, 'Investida Tectônica contra parede deve gerar explosão de pedras');
+  assert.ok(enemy.hp < hpBeforeWall, 'Explosão de parede do E deve causar dano em inimigos próximos');
+
+  // E contra Chefe interrompe a investida e causa dano direto
+  world.biel.bielSkillCooldowns!.laminaDeAgua = 0;
+  world.biel.x = 0;
+  world.biel.z = 0;
+  const boss = world.enemies.find((e) => e.zone === 1 && e.isBoss)!;
+  boss.x = 2.0;
+  boss.z = 0;
+  boss.hp = 1500;
+  boss.maxHp = 1500;
+  assert.equal(world.useBielSkill('laminaDeAgua', 1, 0, 5), true);
+  let bossCrashSeen = false;
+  for (let i = 0; i < 10; i++) {
+    world.tick(0.05, 0, 0);
+    if (world.events.some((e) => e.type === 'FrancisTectonicCrash' && e.wallHit === false)) {
+      bossCrashSeen = true;
+    }
+  }
+  assert.equal(bossCrashSeen, true, 'Colidir com chefe no E deve interromper o avanço com impacto');
+  assert.ok(boss.hp < 1500, 'Impacto do E no chefe deve causar dano');
+});
+
+test('Francis R Despertar do Colosso: transfere atributos, controle remoto de Q/W/E, recolher e Exaustão ao destruir', () => {
+  const world = new RustMirroredGameWorld('francis');
+  world.biel.unlockedSkills = ['bolaDeFogo', 'estacaDeGelo', 'laminaDeAgua', 'chuvaDePedras'];
+  world.biel.equippedSkills = ['bolaDeFogo', 'estacaDeGelo', 'laminaDeAgua', 'chuvaDePedras'];
+  world.biel.upgrades.vitalidade = 3;
+  world.biel.maxHp = CHARACTERS.francis.baseHp + 50 + 3 * 20;
+  world.biel.hp = world.biel.maxHp;
+
+  const anchorX = world.biel.x;
+  const anchorZ = world.biel.z;
+  assert.equal(world.useBielSkill('chuvaDePedras', 1, 0, 3), true);
+  assert.ok(world.biel.francisColossus?.active, 'R deve invocar o Colosso ativo');
+  assert.equal(
+    world.biel.maxHp,
+    CHARACTERS.francis.baseHp,
+    'Vida bônus deve ser transferida para o Colosso, deixando Francis com HP base',
+  );
+  assert.ok(
+    world.biel.francisColossus!.maxHp > CHARACTERS.francis.baseHp * 1.4,
+    'Colosso deve receber vida elevada + bônus transferido',
+  );
+
+  // Movimento remoto move o Colosso enquanto Francis permanece imóvel no ponto de canalização
+  const colStartX = world.biel.francisColossus!.x;
+  world.tick(0.05, 1, 0);
+  world.tick(0.05, 1, 0);
+  assert.equal(world.biel.x, anchorX, 'Corpo de Francis permanece imóvel durante controle remoto');
+  assert.equal(world.biel.z, anchorZ);
+  assert.ok(world.biel.francisColossus!.x > colStartX, 'Colosso se move com os controles do jogador');
+
+  // Habilidades Q/W/E do Colosso + ataque básico do Colosso
+  const mob = world.enemies.find((e) => e.zone === 1 && !e.isBoss)!;
+  mob.x = world.biel.francisColossus!.x + 2.0;
+  mob.z = world.biel.francisColossus!.z;
+  mob.hp = 2000;
+  mob.maxHp = 2000;
+
+  world.biel.attackCooldown = 0;
+  assert.equal(world.performBasicAttack(1, 0), true);
+  assert.ok(mob.hp < 2000, 'Ataque básico do Colosso causa dano');
+  assert.equal(world.useBielSkill('bolaDeFogo', 1, 0, 2), true, 'Q do Colosso (Punho da Ruína)');
+  assert.equal(world.useBielSkill('estacaDeGelo', 1, 0, 2), true, 'W do Colosso (Fortaleza Viva)');
+  assert.ok((world.biel.francisColossus!.shield ?? 0) > 0, 'Fortaleza Viva concede escudo ao Colosso');
+  assert.equal(world.useBielSkill('laminaDeAgua', 1, 0, 4), true, 'E do Colosso (Passos da Montanha)');
+
+  // Reativar R recolhe o Colosso sem Exaustão
+  assert.equal(world.useBielSkill('chuvaDePedras', 1, 0, 2), true);
+  assert.equal(world.biel.francisColossus, null);
+  assert.equal(world.biel.francisExhaustionTimer ?? 0, 0, 'Recolher normalmente não aplica Exaustão');
+  assert.equal(
+    world.biel.maxHp,
+    CHARACTERS.francis.baseHp + 50 + 3 * 20,
+    'Vida bônus deve retornar a Francis ao encerrar o Colosso',
+  );
+
+  // Se o Colosso for destruído (HP <= 0), controle retorna imediatamente com Exaustão
+  world.biel.bielSkillCooldowns!.chuvaDePedras = 0;
+  assert.equal(world.useBielSkill('chuvaDePedras', 1, 0, 3), true);
+  const reSummoned = world.biel.francisColossus as FrancisColossusState | null;
+  assert.ok(reSummoned?.active);
+
+  // Cria projétil inimigo letal sobre o Colosso para destruí-lo durante o tick
+  world.enemyProjectiles.push({
+    id: 999999,
+    kind: 'boss_emerald',
+    x: reSummoned!.x,
+    y: 1.0,
+    z: reSummoned!.z,
+    vx: 0,
+    vz: 0,
+    radius: 1.2,
+    ttl: 1.0,
+    damage: 99999,
+    inSewer: false,
+  });
+  world.tick(0.05, 0, 0);
+  assert.equal(world.biel.francisColossus, null, 'Colosso destruído deve encerrar o controle remoto');
+  assert.ok((world.biel.francisExhaustionTimer ?? 0) > 0, 'Destruição do Colosso aplica Exaustão em Francis');
+  assert.ok(
+    world.events.some((e) => e.type === 'FrancisColossusReturn' && e.exhausted === true),
+    'Deve emitir FrancisColossusReturn com exhausted=true',
+  );
+});
+
 
 

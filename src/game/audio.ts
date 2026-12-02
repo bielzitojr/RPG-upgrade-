@@ -125,6 +125,26 @@ class SoundEngine {
   }
 
   public playBielSkill(skill: BielSkillId, character?: CharacterId): void {
+    if (character === 'francis') {
+      switch (skill) {
+        case 'bolaDeFogo':
+          this.playTone(135, 32, 0.26, 'triangle', 0.14, 0);
+          this.playTone(210, 48, 0.22, 'sawtooth', 0.08, 0.02);
+          return;
+        case 'estacaDeGelo':
+          this.playTone(180, 320, 0.16, 'triangle', 0.12, 0);
+          this.playTone(360, 520, 0.18, 'sine', 0.07, 0.04);
+          return;
+        case 'laminaDeAgua':
+          this.playTone(160, 290, 0.18, 'sawtooth', 0.1, 0);
+          this.playTone(110, 44, 0.22, 'triangle', 0.11, 0.03);
+          return;
+        case 'chuvaDePedras':
+          this.playTone(88, 28, 0.42, 'triangle', 0.16, 0);
+          this.playTone(165, 330, 0.34, 'sine', 0.09, 0.06);
+          return;
+      }
+    }
     if (character === 'biel') {
       switch (skill) {
         case 'bolaDeFogo':
@@ -197,6 +217,37 @@ class SoundEngine {
   public playRockImpact(): void {
     this.playTone(115, 34, 0.2, 'triangle', 0.11, 0);
     this.playTone(180, 55, 0.14, 'sawtooth', 0.06, 0.01);
+  }
+
+  public playFrancisGraniteBurst(): void {
+    this.playTone(150, 48, 0.22, 'triangle', 0.14, 0);
+    this.playTone(440, 660, 0.18, 'sine', 0.07, 0.04);
+  }
+
+  public playFrancisTectonicCrash(): void {
+    this.playTone(112, 26, 0.3, 'triangle', 0.16, 0);
+    this.playTone(185, 44, 0.24, 'sawtooth', 0.1, 0.02);
+  }
+
+  public playFrancisColossusAwaken(): void {
+    this.playTone(72, 24, 0.45, 'triangle', 0.18, 0);
+    this.playTone(144, 288, 0.35, 'sine', 0.1, 0.06);
+    this.playTone(216, 432, 0.3, 'triangle', 0.08, 0.12);
+  }
+
+  public playFrancisColossusPunch(isQuake = false): void {
+    this.playTone(isQuake ? 78 : 96, 22, isQuake ? 0.34 : 0.22, 'triangle', isQuake ? 0.18 : 0.15, 0);
+    this.playTone(isQuake ? 140 : 175, 36, 0.22, 'sawtooth', 0.1, 0.02);
+  }
+
+  public playFrancisColossusReturn(exhausted = false): void {
+    if (exhausted) {
+      this.playTone(160, 52, 0.32, 'sawtooth', 0.12, 0);
+      this.playTone(110, 38, 0.34, 'triangle', 0.12, 0.05);
+    } else {
+      this.playTone(240, 480, 0.24, 'sine', 0.09, 0);
+      this.playTone(360, 720, 0.22, 'triangle', 0.07, 0.05);
+    }
   }
 
   public playHit(): void {

@@ -6,11 +6,13 @@ import { DROP_META } from './rustEngineBridge';
 import {
   ArcaneOrb,
   BielAnimationShowcaseId,
+  BielSkillId,
   CharacterId,
   DropKind,
   EnemyKind,
   EnemyProjectile,
   EnemyTelegraph,
+  FrancisAnimationShowcaseId,
   NpcId,
 } from './types';
 
@@ -106,6 +108,8 @@ let tekaTemplatePromise: Promise<CachedHeroGlbTemplate> | null = null;
 let tekaTemplateReady: CachedHeroGlbTemplate | null = null;
 let theoTemplatePromise: Promise<CachedHeroGlbTemplate> | null = null;
 let theoTemplateReady: CachedHeroGlbTemplate | null = null;
+let colossoFrancisTemplatePromise: Promise<CachedHeroGlbTemplate> | null = null;
+let colossoFrancisTemplateReady: CachedHeroGlbTemplate | null = null;
 
 const bielGlbModules =
   typeof import.meta.glob === 'function'
@@ -229,6 +233,17 @@ const theoGlbModules =
       }) as Record<string, string>)
     : {};
 const theoGlbUrl = Object.values(theoGlbModules)[0] ?? '/Theo.glb';
+
+const colossoFrancisGlbModules =
+  typeof import.meta.glob === 'function'
+    ? (import.meta.glob('../../Colosso*.glb', {
+        query: '?url',
+        import: 'default',
+        eager: true,
+      }) as Record<string, string>)
+    : {};
+const colossoFrancisGlbUrl =
+  Object.values(colossoFrancisGlbModules)[0] ?? '/Colosso Francis.glb';
 
 function loadHeroGlbTemplate(
   url: string,
@@ -390,6 +405,25 @@ const TEKA_SKIN_SPEC: StaticHeroSkinSpec = {
   foreX1: 0.295,
   torsoY0: 0.43,
   torsoY1: 0.51,
+};
+
+const COLOSSO_FRANCIS_SKIN_SPEC: StaticHeroSkinSpec = {
+  hipY: 0.43,
+  spineY: 0.54,
+  spine1Y: 0.69,
+  headY: 0.88,
+  headZ: 0.02,
+  shoulderY: 0.78,
+  shoulderX: 0.19,
+  forearmX: 0.33,
+  armY0: 0.68,
+  armY1: 0.74,
+  armX0: 0.17,
+  armX1: 0.23,
+  foreX0: 0.305,
+  foreX1: 0.365,
+  torsoY0: 0.36,
+  torsoY1: 0.46,
 };
 
 function buildElySkinnedScene(
@@ -733,6 +767,20 @@ export function preloadTheoModel(): Promise<CachedHeroGlbTemplate> {
   return theoTemplatePromise;
 }
 
+export function preloadColossoFrancisModel(): Promise<CachedHeroGlbTemplate> {
+  if (colossoFrancisTemplateReady) return Promise.resolve(colossoFrancisTemplateReady);
+  if (!colossoFrancisTemplatePromise) {
+    colossoFrancisTemplatePromise = loadHeroGlbTemplate(colossoFrancisGlbUrl, 3.15).then(
+      (tpl) => {
+        buildElySkinnedScene(tpl.scene, COLOSSO_FRANCIS_SKIN_SPEC);
+        colossoFrancisTemplateReady = tpl;
+        return tpl;
+      },
+    );
+  }
+  return colossoFrancisTemplatePromise;
+}
+
 export function preloadAllNewHeroModels(): Promise<CachedHeroGlbTemplate[]> {
   return Promise.all([
     preloadBielModel(),
@@ -744,6 +792,7 @@ export function preloadAllNewHeroModels(): Promise<CachedHeroGlbTemplate[]> {
     preloadTaigaModel(),
     preloadTekaModel(),
     preloadTheoModel(),
+    preloadColossoFrancisModel(),
   ]);
 }
 
@@ -1858,13 +1907,13 @@ export function applyMixamoHeroCombatAnimation(
   let lShoulderY = -0.06 * idleFactor - 0.05 * phaseCos * runBlend;
   let lShoulderZ = -0.03 * idleFactor;
   let lArmX =
-    (isAnchie ? -0.14 : isBiel ? -0.1 : -0.08) * idleFactor +
+    (isAnchie ? -0.14 : isBiel ? -0.02 + breath * 0.015 : -0.08) * idleFactor +
     (-0.46 * phaseCos + 0.02) * runBlend;
   let lArmY =
     (isAnchie
       ? -0.78
       : isBiel
-        ? -0.54
+        ? -0.06
         : isAriana
           ? -0.46
           : isTheo
@@ -1880,7 +1929,7 @@ export function applyMixamoHeroCombatAnimation(
     (isAnchie
       ? -0.68
       : isBiel
-        ? -0.94
+        ? -1.34
         : isAriana
           ? -1.06
           : isTheo
@@ -1892,12 +1941,12 @@ export function applyMixamoHeroCombatAnimation(
                 : -0.98) *
       idleFactor -
     1.24 * runBlend;
-  let lForeArmX = (isAnchie ? 0.16 : 0.24) * idleFactor;
+  let lForeArmX = (isAnchie ? 0.16 : isBiel ? 0.04 : 0.24) * idleFactor;
   let lForeArmY =
     (isAnchie
       ? -0.52
       : isBiel
-        ? -0.92
+        ? -0.18
         : isAriana
           ? -1.08
           : isTheo
@@ -1909,21 +1958,21 @@ export function applyMixamoHeroCombatAnimation(
                 : -1.24) *
       idleFactor -
     (0.55 + 0.22 * phaseCos) * runBlend;
-  let lForeArmZ = 0.16 * idleFactor;
-  let lHandX = 0.06 * idleFactor;
-  let lHandY = -0.12 * idleFactor;
+  let lForeArmZ = (isBiel ? 0.04 : 0.16) * idleFactor;
+  let lHandX = (isBiel ? 0.03 : 0.06) * idleFactor;
+  let lHandY = (isBiel ? -0.05 : -0.12) * idleFactor;
   let lHandZ = 0;
 
   let rShoulderY = 0.06 * idleFactor - 0.05 * phaseCos * runBlend;
   let rShoulderZ = 0.03 * idleFactor;
   let rArmX =
-    (isAnchie ? -0.08 : -0.06) * idleFactor +
+    (isAnchie ? -0.08 : isBiel ? -0.02 - breath * 0.015 : -0.06) * idleFactor +
     (0.46 * phaseCos + 0.02) * runBlend;
   let rArmY =
     (isAnchie
       ? 0.28
       : isBiel
-        ? 0.36
+        ? 0.06
         : isAriana
           ? 0.44
           : isTheo
@@ -1939,7 +1988,7 @@ export function applyMixamoHeroCombatAnimation(
     (isAnchie
       ? 1.05
       : isBiel
-        ? 1.04
+        ? 1.34
         : isAriana
           ? 1.06
           : isTheo
@@ -1951,12 +2000,12 @@ export function applyMixamoHeroCombatAnimation(
                 : 0.98) *
       idleFactor +
     1.24 * runBlend;
-  let rForeArmX = (isAnchie ? 0.26 : 0.24) * idleFactor;
+  let rForeArmX = (isAnchie ? 0.26 : isBiel ? 0.04 : 0.24) * idleFactor;
   let rForeArmY =
     (isAnchie
       ? 1.48
       : isBiel
-        ? 1.18
+        ? 0.18
         : isAriana
           ? 1.08
           : isTheo
@@ -1968,20 +2017,22 @@ export function applyMixamoHeroCombatAnimation(
                 : 1.24) *
       idleFactor +
     (0.55 - 0.22 * phaseCos) * runBlend;
-  let rForeArmZ = -0.16 * idleFactor;
-  let rHandX = 0.06 * idleFactor;
-  let rHandY = 0.12 * idleFactor;
+  let rForeArmZ = (isBiel ? -0.04 : -0.16) * idleFactor;
+  let rHandX = (isBiel ? 0.03 : 0.06) * idleFactor;
+  let rHandY = (isBiel ? 0.05 : 0.12) * idleFactor;
   let rHandZ = 0;
 
   let fistCurl = isAriana
     ? 0.18
-    : isBiel || isTheo
-      ? 0.28
-      : isAnchie
-        ? 0.46
-        : isTaiga
-          ? 0.58
-          : 0.96;
+    : isBiel
+      ? 0.22
+      : isTheo
+        ? 0.28
+        : isAnchie
+          ? 0.46
+          : isTaiga
+            ? 0.58
+            : 0.96;
 
   if (dashProgress !== null && dashProgress !== undefined) {
     const p = dashProgress;
@@ -2484,6 +2535,58 @@ export function applyMixamoHeroCombatAnimation(
         }
       } else {
         bielGesture = 'open_write';
+      }
+    } else if (
+      elapsed > 0.05 &&
+      runBlend < 0.25 &&
+      !(bielSlowWalk && runBlend > 0.08) &&
+      dashProgress == null &&
+      !bielStateOverride
+    ) {
+      // A cada 5s parado, Biel ergue a mão direita e ajeita os óculos
+      const glassCycle = ((elapsed % 5.0) + 5.0) % 5.0;
+      if (glassCycle >= 3.7 && glassCycle < 4.95) {
+        const u = (glassCycle - 3.7) / 1.25;
+        let glassWeight = 0;
+        let glassNudge = 0;
+        if (u < 0.3) {
+          const k = u / 0.3;
+          glassWeight = k * k * (3 - 2 * k);
+        } else if (u <= 0.68) {
+          glassWeight = 1;
+          const m = (u - 0.3) / 0.38;
+          glassNudge = Math.sin(m * Math.PI);
+        } else {
+          const k = 1 - (u - 0.68) / 0.32;
+          glassWeight = k * k * (3 - 2 * k);
+        }
+        glassWeight *= Math.max(0, 1 - runBlend * 4);
+        if (glassWeight > 0.001) {
+          headPitch += 0.05 * glassWeight - 0.04 * glassNudge;
+          headYaw += -0.04 * glassWeight;
+          rShoulderY = THREE.MathUtils.lerp(rShoulderY, 0.14, glassWeight);
+          rShoulderZ = THREE.MathUtils.lerp(rShoulderZ, -0.08, glassWeight);
+          rArmX = THREE.MathUtils.lerp(rArmX, -0.32, glassWeight);
+          rArmY = THREE.MathUtils.lerp(rArmY, 0.92, glassWeight);
+          rArmZ = THREE.MathUtils.lerp(rArmZ, 0.36, glassWeight);
+          rForeArmX = THREE.MathUtils.lerp(rForeArmX, 0.12, glassWeight);
+          rForeArmY = THREE.MathUtils.lerp(
+            rForeArmY,
+            2.04 + glassNudge * 0.14,
+            glassWeight,
+          );
+          rForeArmZ = THREE.MathUtils.lerp(rForeArmZ, -0.52, glassWeight);
+          rHandX = THREE.MathUtils.lerp(rHandX, 0.14, glassWeight);
+          rHandY = THREE.MathUtils.lerp(rHandY, 0.22, glassWeight);
+          rHandZ = THREE.MathUtils.lerp(
+            rHandZ,
+            -0.18 + glassNudge * 0.12,
+            glassWeight,
+          );
+          if (glassWeight > 0.15) {
+            bielGesture = 'two_finger_point';
+          }
+        }
       }
     }
 
@@ -3495,7 +3598,10 @@ function createBielGrimoireMesh(): {
   };
 }
 
-function createFrancisHammerMesh(): THREE.Group {
+function createFrancisHammerMesh(): {
+  hammer: THREE.Group;
+  runeMats: THREE.MeshStandardMaterial[];
+} {
   const hammer = new THREE.Group();
   hammer.name = 'FrancisHammer';
 
@@ -3539,13 +3645,18 @@ function createFrancisHammerMesh(): THREE.Group {
     roughness: 0.88,
     metalness: 0.02,
   });
-  const emberGlowMat = new THREE.MeshStandardMaterial({
-    color: 0xfbbf24,
-    emissive: 0xf97316,
-    emissiveIntensity: 1.75,
-    roughness: 0.25,
-    metalness: 0.15,
-  });
+  const makeRuneMat = () =>
+    new THREE.MeshStandardMaterial({
+      color: 0xfbbf24,
+      emissive: 0xf97316,
+      emissiveIntensity: 1.5,
+      roughness: 0.25,
+      metalness: 0.15,
+    });
+  const emberCrackMat = makeRuneMat();
+  const runeSideAMat = makeRuneMat();
+  const runeSideBMat = makeRuneMat();
+  const runeMats = [emberCrackMat, runeSideAMat, runeSideBMat];
 
   // 1. Cabo longo de madeira resistente (eixo +Y local, empunhadura em y=0)
   const shaft = new THREE.Mesh(
@@ -3629,7 +3740,7 @@ function createFrancisHammerMesh(): THREE.Group {
   charmChain.position.set(0.046, -0.278, 0);
   const charmGem = new THREE.Mesh(
     new THREE.OctahedronGeometry(0.013, 0),
-    emberGlowMat,
+    emberCrackMat,
   );
   charmGem.scale.set(0.75, 1.55, 0.75);
   charmGem.position.set(0.046, -0.312, 0);
@@ -3756,21 +3867,22 @@ function createFrancisHammerMesh(): THREE.Group {
   // Fendas de brasa incandescentes na parte frontal/inferior da pedra
   const emberCrackA = new THREE.Mesh(
     new THREE.BoxGeometry(0.18, 0.016, 0.162),
-    emberGlowMat,
+    emberCrackMat,
   );
   emberCrackA.position.set(0, -0.066, 0);
   headGroup.add(emberCrackA);
 
   // Runa incandescente de chave/sol nos dois lados largos da cabeça (eixo ±Z)
-  for (const side of [-1, 1]) {
+  for (const side of [-1, 1] as const) {
+    const sideMat = side === -1 ? runeSideAMat : runeSideBMat;
     const runeRing = new THREE.Mesh(
       new THREE.TorusGeometry(0.028, 0.0065, 6, 14),
-      emberGlowMat,
+      sideMat,
     );
     runeRing.position.set(0, 0.012, side * 0.082);
     const runeStem = new THREE.Mesh(
       new THREE.BoxGeometry(0.012, 0.056, 0.009),
-      emberGlowMat,
+      sideMat,
     );
     runeStem.position.set(0, -0.034, side * 0.082);
     headGroup.add(runeRing, runeStem);
@@ -3793,7 +3905,7 @@ function createFrancisHammerMesh(): THREE.Group {
   }
 
   hammer.add(headGroup);
-  return hammer;
+  return { hammer, runeMats };
 }
 
 export function applyFrancisCombatAnimation(
@@ -3808,6 +3920,12 @@ export function applyFrancisCombatAnimation(
     comboStep: number;
     dashProgress?: number | null;
     hurtIntensity?: number;
+    skillKind?: BielSkillId | null;
+    skillProgress?: number | null;
+    francisChannelingColossus?: boolean;
+    isWalking?: boolean;
+    mountainSkinActive?: boolean;
+    francisStateOverride?: FrancisAnimationShowcaseId | null;
   },
 ): void {
   if (!fp.loaded) return;
@@ -3821,267 +3939,621 @@ export function applyFrancisCombatAnimation(
     comboStep,
     dashProgress,
     hurtIntensity = 0,
+    skillKind = null,
+    skillProgress = null,
+    francisChannelingColossus = false,
+    isWalking = false,
+    mountainSkinActive = false,
+    francisStateOverride = null,
   } = params;
-  const idleFactor = 1 - runBlend;
+
+  const isShoulderWalk =
+    francisStateOverride === 'caminhar' ||
+    (francisStateOverride === null && isWalking && runBlend > 0.05);
+  const effectiveRunBlend =
+    francisStateOverride === 'correr'
+      ? 1
+      : francisStateOverride === 'caminhar'
+        ? 0.5
+        : runBlend;
+  const idleFactor = Math.max(0, 1 - Math.min(1, effectiveRunBlend * 1.4));
+  const moveFactor = Math.min(1, Math.max(effectiveRunBlend, isShoulderWalk ? 0.55 : 0));
   const heavySway = breathPulse === 0 ? 0 : Math.sin(elapsed * 2.1);
 
   const rGait = sampleMartinsWalkLeg(walkPhase);
   const lGait = sampleMartinsWalkLeg(walkPhase + Math.PI);
   const phaseCos = Math.cos(walkPhase);
   const phaseSin = Math.sin(walkPhase);
-  const walkComY = -0.028 * Math.cos(walkPhase * 2) - 0.015;
+  const walkComY = -0.036 * Math.cos(walkPhase * 2) - 0.018;
 
   let modelY =
-    Math.abs(breathPulse) * 0.008 * idleFactor + walkComY * runBlend;
+    Math.abs(breathPulse) * 0.008 * idleFactor + walkComY * moveFactor;
   let modelZ = 0;
+  let modelRotX = 0;
+  let modelRotY = 0;
+  let modelRotZ = 0;
 
-  let hipPitch = 0.04 * idleFactor + 0.05 * runBlend;
+  let hipPitch = 0.04 * idleFactor + 0.08 * moveFactor;
   let hipYaw =
-    (-0.12 + heavySway * 0.025) * idleFactor + 0.07 * phaseCos * runBlend;
+    (-0.12 + heavySway * 0.025) * idleFactor + 0.08 * phaseCos * moveFactor;
   let hipRoll =
     heavySway * 0.018 * idleFactor -
-    0.04 * phaseSin * runBlend +
+    0.045 * phaseSin * moveFactor +
     turnLean * 0.38;
 
   // Base pesada e plantada do guardião em idle + passada firme no chão em movimento
-  let leftHipX = -0.1 * idleFactor + lGait.hipX * runBlend;
-  let leftHipY = 0.06 * idleFactor + 0.02 * runBlend;
-  let leftHipZ = -0.04 * idleFactor - 0.035 * runBlend;
-  let rightHipX = 0.08 * idleFactor + rGait.hipX * runBlend;
-  let rightHipY = -0.06 * idleFactor - 0.02 * runBlend;
-  let rightHipZ = 0.04 * idleFactor + 0.035 * runBlend;
+  let leftHipX = -0.1 * idleFactor + lGait.hipX * moveFactor;
+  let leftHipY = 0.06 * idleFactor + 0.02 * moveFactor;
+  let leftHipZ = -0.04 * idleFactor - 0.035 * moveFactor;
+  let rightHipX = 0.08 * idleFactor + rGait.hipX * moveFactor;
+  let rightHipY = -0.06 * idleFactor - 0.02 * moveFactor;
+  let rightHipZ = 0.04 * idleFactor + 0.035 * moveFactor;
 
-  let leftKneeX = 0.22 * idleFactor + lGait.kneeX * runBlend;
-  let rightKneeX = 0.2 * idleFactor + rGait.kneeX * runBlend;
+  let leftKneeX = 0.22 * idleFactor + lGait.kneeX * moveFactor;
+  let rightKneeX = 0.2 * idleFactor + rGait.kneeX * moveFactor;
 
-  let leftFootX = -0.12 * idleFactor + lGait.footX * runBlend;
-  let rightFootX = -0.26 * idleFactor + rGait.footX * runBlend;
-  let leftToeX = 0.02 * idleFactor + lGait.toeX * runBlend;
-  let rightToeX = 0.16 * idleFactor + rGait.toeX * runBlend;
+  let leftFootX = -0.12 * idleFactor + lGait.footX * moveFactor;
+  let rightFootX = -0.26 * idleFactor + rGait.footX * moveFactor;
+  let leftToeX = 0.02 * idleFactor + lGait.toeX * moveFactor;
+  let rightToeX = 0.16 * idleFactor + rGait.toeX * moveFactor;
 
   let spinePitch =
-    (0.06 + breathPulse * 0.016) * idleFactor + 0.09 * runBlend;
+    (0.06 + breathPulse * 0.016) * idleFactor + 0.14 * moveFactor;
   let spineYaw =
-    (0.1 + breathPulse * 0.02) * idleFactor - 0.12 * phaseCos * runBlend;
+    (0.1 + breathPulse * 0.02) * idleFactor - 0.11 * phaseCos * moveFactor;
   let spineRoll =
     heavySway * 0.02 * idleFactor +
-    0.03 * phaseSin * runBlend +
+    0.045 * phaseSin * moveFactor +
     turnLean * 0.55;
 
-  let neckPitch = -0.03 * idleFactor - 0.04 * runBlend;
-  let headPitch = -0.04 * idleFactor - 0.05 * runBlend;
-  let headYaw = -0.06 * idleFactor + 0.06 * phaseCos * runBlend;
+  let neckPitch = -0.03 * idleFactor - 0.04 * moveFactor;
+  let headPitch = -0.04 * idleFactor - 0.05 * moveFactor;
+  let headYaw = -0.06 * idleFactor + 0.05 * phaseCos * moveFactor;
   let headRoll = -spineRoll * 0.45;
 
-  // Em idle: postura firme segurando o martelo; andando: balanço natural com o martelo na mão direita
-  let lShoulderY = -0.06 * idleFactor - 0.04 * phaseCos * runBlend;
+  // Idle: postura firme; Caminhar: martelo apoiado sobre o ombro direito; Correr: duas mãos no martelo inclinado à frente
+  let lShoulderY = -0.06 * idleFactor - 0.04 * phaseCos * moveFactor;
   let lShoulderZ = -0.04 * idleFactor;
   let lArmX =
-    -0.06 * idleFactor + (-0.42 * phaseCos + 0.02) * runBlend;
+    -0.06 * idleFactor + (-0.32 * phaseCos + 0.02) * moveFactor;
   let lArmY =
-    (-0.26 + breathPulse * 0.025) * idleFactor - 0.04 * phaseCos * runBlend;
-  let lArmZ = -1.08 * idleFactor - 1.24 * runBlend;
+    (-0.26 + breathPulse * 0.025) * idleFactor - 0.06 * phaseCos * moveFactor;
+  let lArmZ = -1.08 * idleFactor - 1.18 * moveFactor;
   let lForeArmX = 0.24 * idleFactor;
   let lForeArmY =
-    -1.08 * idleFactor - (0.48 + 0.18 * phaseCos) * runBlend;
+    -1.08 * idleFactor - (0.45 + 0.15 * phaseCos) * moveFactor;
   let lForeArmZ = 0.12 * idleFactor;
   let lHandX = 0.06 * idleFactor;
   let lHandY = -0.08 * idleFactor;
   let lHandZ = 0;
 
-  let rShoulderY = 0.08 * idleFactor - 0.03 * phaseCos * runBlend;
+  let rShoulderY = 0.08 * idleFactor - 0.03 * phaseCos * moveFactor;
   let rShoulderZ = 0.04 * idleFactor;
   let rArmX =
-    -0.04 * idleFactor + (0.28 * phaseCos + 0.04) * runBlend;
+    -0.04 * idleFactor + (0.24 * phaseCos + 0.04) * moveFactor;
   let rArmY =
-    (0.32 - breathPulse * 0.025) * idleFactor + 0.06 * runBlend;
-  let rArmZ = 1.02 * idleFactor + 1.12 * runBlend;
+    (0.32 - breathPulse * 0.025) * idleFactor + 0.08 * moveFactor;
+  let rArmZ = 1.02 * idleFactor + 1.12 * moveFactor;
   let rForeArmX = 0.24 * idleFactor;
   let rForeArmY =
-    1.16 * idleFactor + (0.68 - 0.14 * phaseCos) * runBlend;
+    1.16 * idleFactor + (0.64 - 0.12 * phaseCos) * moveFactor;
   let rForeArmZ = -0.14 * idleFactor;
-  let rHandX = 0.14 * idleFactor + 0.08 * runBlend;
+  let rHandX = 0.14 * idleFactor + 0.06 * moveFactor;
   let rHandY = -0.1 * idleFactor;
-  let rHandZ = -0.12 * idleFactor - 0.18 * runBlend;
+  let rHandZ = -0.12 * idleFactor - 0.14 * moveFactor;
+
+  if (isShoulderWalk && skillProgress === null && attackProgress === null && !dashProgress) {
+    // Caminhar: passos firmes e pesados apoiando o martelo sobre o ombro direito
+    const carryBlend = Math.min(1, moveFactor * 1.45);
+    const weightBob = Math.sin(walkPhase) * 0.045;
+    spineRoll += 0.04 * weightBob * carryBlend;
+    rShoulderY = THREE.MathUtils.lerp(rShoulderY, -0.06, carryBlend);
+    rShoulderZ = THREE.MathUtils.lerp(rShoulderZ, -0.12, carryBlend);
+    rArmX = THREE.MathUtils.lerp(rArmX, -0.26, carryBlend);
+    rArmY = THREE.MathUtils.lerp(rArmY, 0.36, carryBlend);
+    rArmZ = THREE.MathUtils.lerp(rArmZ, -0.28 + weightBob * 0.6, carryBlend);
+    rForeArmX = THREE.MathUtils.lerp(rForeArmX, 0.18, carryBlend);
+    rForeArmY = THREE.MathUtils.lerp(rForeArmY, 1.92, carryBlend);
+    rHandX = THREE.MathUtils.lerp(rHandX, 0.14, carryBlend);
+    rHandZ = THREE.MathUtils.lerp(rHandZ, 0.34, carryBlend);
+    // Braço esquerdo pesado balança livre como contrapeso
+    lArmX = THREE.MathUtils.lerp(lArmX, -0.36 * phaseCos, carryBlend);
+    lArmZ = THREE.MathUtils.lerp(lArmZ, -1.16, carryBlend);
+    lForeArmY = THREE.MathUtils.lerp(lForeArmY, -0.42 - 0.18 * phaseCos, carryBlend);
+  } else if (
+    !isShoulderWalk &&
+    effectiveRunBlend > 0.52 &&
+    skillProgress === null &&
+    attackProgress === null &&
+    !dashProgress
+  ) {
+    // Correr: segura o martelo com as duas mãos, inclina o corpo para frente, passos rápidos e pesados
+    const sprintBlend = Math.min(1, (effectiveRunBlend - 0.52) / 0.35);
+    spinePitch = THREE.MathUtils.lerp(spinePitch, 0.32, sprintBlend);
+    hipPitch = THREE.MathUtils.lerp(hipPitch, 0.14, sprintBlend);
+    lArmX = THREE.MathUtils.lerp(lArmX, -0.12, sprintBlend);
+    lArmY = THREE.MathUtils.lerp(lArmY, -0.78 + 0.08 * phaseSin, sprintBlend);
+    lArmZ = THREE.MathUtils.lerp(lArmZ, -0.58, sprintBlend);
+    lForeArmY = THREE.MathUtils.lerp(lForeArmY, -1.06, sprintBlend);
+    rArmX = THREE.MathUtils.lerp(rArmX, -0.1, sprintBlend);
+    rArmY = THREE.MathUtils.lerp(rArmY, 0.74 - 0.08 * phaseSin, sprintBlend);
+    rArmZ = THREE.MathUtils.lerp(rArmZ, 0.56, sprintBlend);
+    rForeArmY = THREE.MathUtils.lerp(rForeArmY, 1.04, sprintBlend);
+    rHandZ = THREE.MathUtils.lerp(rHandZ, -0.36, sprintBlend);
+  }
 
   let fistCurl = 1.0;
+  let runeGlow = 0.55 + Math.sin(elapsed * 2.4) * 0.12;
+  let hammerInHand = true;
+  let armorPlateScale = mountainSkinActive ? 1.0 : 0;
+  let armorCrackIntensity = mountainSkinActive ? 1.75 + Math.sin(elapsed * 5.2) * 0.9 : 0;
 
-  if (dashProgress !== null && dashProgress !== undefined) {
-    // Investida pesada de ombro segurando o martelo firme
+  if (francisStateOverride === 'retorno') {
+    // Voltar para a base: bate o martelo no chão 3 vezes abrindo rachaduras douradas e depois sobe na estrutura de pedra
+    const p = (elapsed % 3.2) / 3.2;
+    if (p < 0.6) {
+      const hitIdx = Math.floor((p / 0.6) * 3);
+      const localP = ((p / 0.6) * 3) % 1;
+      if (localP < 0.42) {
+        const lift = Math.sin(((localP / 0.42) * Math.PI) / 2);
+        spinePitch = THREE.MathUtils.lerp(0.06, -0.22, lift);
+        rArmY = THREE.MathUtils.lerp(0.32, 0.42, lift);
+        rArmZ = THREE.MathUtils.lerp(0.8, -0.78, lift);
+        rForeArmY = THREE.MathUtils.lerp(0.8, 0.34, lift);
+        lArmY = THREE.MathUtils.lerp(-0.4, -0.46, lift);
+        lArmZ = THREE.MathUtils.lerp(-0.85, 0.72, lift);
+        runeGlow = 1.8 + lift * 2.2;
+      } else {
+        const slam = Math.sin(Math.min(1, (localP - 0.42) / 0.36) * (Math.PI / 2));
+        modelY -= 0.14 * slam;
+        spinePitch = THREE.MathUtils.lerp(-0.22, 0.46, slam);
+        leftKneeX = 0.62 * slam;
+        rightKneeX = 0.54 * slam;
+        rArmY = THREE.MathUtils.lerp(0.42, 0.74, slam);
+        rArmZ = THREE.MathUtils.lerp(-0.78, 0.76, slam);
+        lArmY = THREE.MathUtils.lerp(-0.46, -0.76, slam);
+        lArmZ = THREE.MathUtils.lerp(0.72, -0.62, slam);
+        rHandZ = -0.35;
+        runeGlow = 3.2 + hitIdx * 0.85;
+      }
+    } else {
+      const riseT = (p - 0.6) / 0.4;
+      const easeRise = riseT < 0.25 ? 0 : Math.pow((riseT - 0.25) / 0.75, 1.3);
+      modelY += easeRise * 1.18;
+      spinePitch = -0.06;
+      headPitch = -0.14;
+      rArmY = 0.48;
+      rArmZ = 0.82;
+      rForeArmY = 0.48;
+      lArmY = -0.38;
+      lArmZ = -0.98;
+      runeGlow = 4.6;
+    }
+  } else if (francisStateOverride === 'dancar') {
+    // Dançar: movimentos engraçados com ombros e braços segurando o martelo como parceiro -> 2 pisadas -> giro desajeitado
+    const p = (elapsed % 3.6) / 3.6;
+    if (p < 0.42) {
+      const groove = Math.sin((p / 0.42) * Math.PI * 4);
+      const bob = Math.abs(Math.sin((p / 0.42) * Math.PI * 4));
+      modelY -= 0.05 * bob;
+      spineRoll = groove * 0.18;
+      spineYaw = groove * 0.16;
+      lShoulderZ = -0.12 + groove * 0.24;
+      rShoulderZ = 0.12 + groove * 0.24;
+      headRoll = -groove * 0.2;
+      headYaw = groove * 0.24;
+      // Segura o martelo verticalmente à frente como um par de dança
+      rArmY = 0.78;
+      rArmZ = 0.45 + groove * 0.12;
+      rForeArmY = 0.92;
+      rHandZ = -0.22;
+      lArmY = -0.82;
+      lArmZ = -0.45 + groove * 0.12;
+      lForeArmY = -0.96;
+      leftKneeX = 0.26 + bob * 0.18;
+      rightKneeX = 0.26 + bob * 0.18;
+    } else if (p < 0.7) {
+      const stepPhase = ((p - 0.42) / 0.28) * 2;
+      const which = stepPhase < 1 ? 0 : 1;
+      const st = stepPhase % 1;
+      const stomp = st < 0.5 ? Math.sin((st / 0.5) * Math.PI * 0.5) : 1 - Math.pow((st - 0.5) / 0.5, 2);
+      if (which === 0) {
+        leftHipX = -0.68 * stomp;
+        leftKneeX = 1.15 * stomp;
+      } else {
+        rightHipX = -0.68 * stomp;
+        rightKneeX = 1.15 * stomp;
+      }
+      modelY += st > 0.7 ? -0.06 : 0.03 * stomp;
+      spineRoll = (which === 0 ? -0.14 : 0.14) * stomp;
+      rArmY = 0.62;
+      rArmZ = 0.58;
+      rForeArmY = 0.85;
+      lArmY = -0.62;
+      lArmZ = -0.58;
+      lForeArmY = -0.85;
+    } else {
+      const spinT = (p - 0.7) / 0.3;
+      modelRotY = spinT * Math.PI * 2;
+      modelRotZ = Math.sin(spinT * Math.PI * 3) * 0.09;
+      spineRoll = Math.sin(spinT * Math.PI * 2) * 0.14;
+      rArmY = 0.22;
+      rArmZ = 0.25;
+      rForeArmY = 0.45;
+      lArmY = -0.25;
+      lArmZ = -0.45;
+      lForeArmY = -0.55;
+      runeGlow = 1.4;
+    }
+  } else if (francisStateOverride === 'atordoado') {
+    // Atordoado: corpo inclina para trás, cabeça balança, quase deixa o martelo cair
+    const sway = Math.sin(elapsed * 3.1);
+    const wobble = Math.cos(elapsed * 4.4);
+    modelY = -0.03;
+    spinePitch = -0.22 + wobble * 0.05;
+    spineYaw = sway * 0.14;
+    spineRoll = sway * 0.12;
+    headPitch = -0.22 + wobble * 0.08;
+    headYaw = sway * 0.32;
+    headRoll = wobble * 0.22;
+    leftKneeX = 0.32;
+    rightKneeX = 0.28;
+    rArmY = 0.18 + sway * 0.1;
+    rArmZ = 1.18 + wobble * 0.08;
+    rForeArmY = 0.32 + wobble * 0.12;
+    rHandX = 0.42 + sway * 0.18;
+    rHandZ = -0.48 + wobble * 0.14;
+    lArmY = -0.15 - sway * 0.1;
+    lArmZ = -1.16;
+    lForeArmY = -0.35;
+    fistCurl = 0.2;
+    runeGlow = 0.22;
+  } else if (francisStateOverride === 'enraizado') {
+    // Enraizado: pés presos, tenta puxar uma perna e depois a outra sem sucesso enquanto tronco move e segura o martelo
+    const tugPhase = (elapsed * 1.8) % 2;
+    const tugLeft = tugPhase < 1;
+    const tugPulse = Math.pow(Math.sin((tugPhase % 1) * Math.PI), 1.6);
+    modelY = -0.04;
+    spinePitch = 0.14 * tugPulse;
+    spineYaw = (tugLeft ? -0.22 : 0.22) * tugPulse;
+    spineRoll = (tugLeft ? 0.16 : -0.16) * tugPulse;
+    headPitch = 0.12 * tugPulse;
+    leftHipX = tugLeft ? -0.24 * tugPulse : -0.08;
+    leftKneeX = tugLeft ? 0.44 * tugPulse : 0.24;
+    rightHipX = !tugLeft ? -0.24 * tugPulse : 0.06;
+    rightKneeX = !tugLeft ? 0.44 * tugPulse : 0.22;
+    // Duas mãos seguram o martelo firme
+    rArmY = 0.65;
+    rArmZ = 0.56;
+    rForeArmY = 0.92;
+    lArmY = -0.72;
+    lArmZ = -0.58;
+    lForeArmY = -0.96;
+  } else if (francisStateOverride === 'suprimido') {
+    // Suprimido: correntes mágicas prendem corpo, martelo cai no chão e Francis fica imóvel com runas apagadas
+    hammerInHand = false;
+    modelY = -0.04;
+    hipPitch = 0.08;
+    spinePitch = 0.16;
+    spineYaw = 0;
+    spineRoll = 0;
+    headPitch = 0.24;
+    headYaw = 0;
+    headRoll = 0;
+    leftKneeX = 0.28;
+    rightKneeX = 0.26;
+    lArmY = -0.14;
+    lArmZ = -1.24;
+    lForeArmY = -0.24;
+    rArmY = 0.14;
+    rArmZ = 1.24;
+    rForeArmY = 0.24;
+    fistCurl = 0.25;
+    runeGlow = 0;
+    armorPlateScale = 0;
+    armorCrackIntensity = 0;
+  } else if (francisChannelingColossus && skillProgress === null) {
+    // Canalização remota do Colosso: mão direita apoia o martelo fincado ao lado e mão esquerda estende luminosa na direção do Colosso
+    const pulse = Math.sin(elapsed * 5.2);
+    modelY = -0.05 + pulse * 0.01;
+    hipPitch = 0.08;
+    hipYaw = -0.12;
+    hipRoll = 0;
+    leftHipX = -0.18;
+    leftKneeX = 0.34;
+    leftFootX = -0.16;
+    rightHipX = -0.12;
+    rightKneeX = 0.28;
+    rightFootX = -0.16;
+    spinePitch = 0.08 + pulse * 0.02;
+    spineYaw = -0.16;
+    spineRoll = 0;
+    headPitch = -0.12;
+    headYaw = 0.12;
+    // Mão esquerda estendida para frente na direção do Colosso
+    lShoulderZ = 0.06;
+    lArmX = 0.08;
+    lArmY = -1.28;
+    lArmZ = -0.18 + pulse * 0.04;
+    lForeArmX = 0.04;
+    lForeArmY = -0.12;
+    lHandZ = 0.15;
+    // Mão direita mantém o martelo fincado firme no chão
+    rShoulderZ = -0.06;
+    rArmX = 0.05;
+    rArmY = 0.48;
+    rArmZ = 0.74;
+    rForeArmY = 0.38;
+    rHandZ = -0.42;
+    fistCurl = 0.35;
+    runeGlow = 3.6 + pulse * 0.9;
+  } else if (skillProgress !== null && skillKind !== null) {
+    const p = Math.min(1, Math.max(0, skillProgress));
+    if (skillKind === 'bolaDeFogo') {
+      // Q — Impacto Sísmico: ergue o martelo acima da cabeça, inclina o corpo para trás e golpeia o chão com força
+      runeGlow = p < 0.75 ? 4.8 : 2.2;
+      if (p < 0.38) {
+        const lift = Math.sin(((p / 0.38) * Math.PI) / 2);
+        modelY += 0.11 * lift;
+        spinePitch = THREE.MathUtils.lerp(spinePitch, -0.38, lift);
+        lShoulderZ = THREE.MathUtils.lerp(lShoulderZ, 0.34, lift);
+        lArmY = THREE.MathUtils.lerp(lArmY, -0.3, lift);
+        lArmZ = THREE.MathUtils.lerp(lArmZ, 1.26, lift);
+        lForeArmX = 0;
+        lForeArmY = THREE.MathUtils.lerp(lForeArmY, -0.34, lift);
+        rShoulderZ = THREE.MathUtils.lerp(rShoulderZ, -0.36, lift);
+        rArmX = 0;
+        rArmY = THREE.MathUtils.lerp(rArmY, 0.3, lift);
+        rArmZ = THREE.MathUtils.lerp(rArmZ, -1.34, lift);
+        rForeArmX = 0;
+        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.28, lift);
+        rHandZ = THREE.MathUtils.lerp(rHandZ, 0.78, lift);
+        headPitch = -0.26 * lift;
+      } else if (p < 0.68) {
+        const slam = Math.pow((p - 0.38) / 0.3, 1.75);
+        modelY = THREE.MathUtils.lerp(0.11, -0.22, slam);
+        modelZ += 0.2 * slam;
+        hipPitch = THREE.MathUtils.lerp(hipPitch, 0.26, slam);
+        spinePitch = THREE.MathUtils.lerp(-0.38, 0.62, slam);
+        leftHipX = THREE.MathUtils.lerp(leftHipX, -0.62, slam);
+        leftKneeX = THREE.MathUtils.lerp(leftKneeX, 1.04, slam);
+        rightHipX = THREE.MathUtils.lerp(rightHipX, -0.46, slam);
+        rightKneeX = THREE.MathUtils.lerp(rightKneeX, 0.9, slam);
+        lArmY = THREE.MathUtils.lerp(-0.3, -0.84, slam);
+        lArmZ = THREE.MathUtils.lerp(1.26, -0.6, slam);
+        rArmY = THREE.MathUtils.lerp(0.3, 0.78, slam);
+        rArmZ = THREE.MathUtils.lerp(-1.34, 0.84, slam);
+        rHandX = 0.32 * slam;
+        rHandZ = THREE.MathUtils.lerp(0.78, -0.4, slam);
+        headPitch = THREE.MathUtils.lerp(-0.26, 0.2, slam);
+      } else {
+        const rec = 1 - Math.pow((p - 0.68) / 0.32, 0.7);
+        modelY -= 0.22 * rec;
+        modelZ += 0.2 * rec;
+        spinePitch = THREE.MathUtils.lerp(spinePitch, 0.62, rec);
+        rArmY = THREE.MathUtils.lerp(rArmY, 0.78, rec);
+        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.84, rec);
+        lArmY = THREE.MathUtils.lerp(lArmY, -0.84, rec);
+        lArmZ = THREE.MathUtils.lerp(lArmZ, -0.6, rec);
+      }
+    } else if (skillKind === 'estacaDeGelo') {
+      // W — Pele da Montanha: bate o punho esquerdo contra o peito enquanto placas de pedra com brilho dourado se formam no corpo
+      armorPlateScale = Math.min(1, Math.max(0.08, (p - 0.22) / 0.42));
+      armorCrackIntensity = 2.8 + Math.sin(p * Math.PI) * 2.2;
+      runeGlow = 2.6;
+      if (p < 0.46) {
+        const thump = Math.sin((p / 0.46) * Math.PI);
+        spinePitch = THREE.MathUtils.lerp(spinePitch, -0.14, thump);
+        lShoulderY = THREE.MathUtils.lerp(lShoulderY, -0.26, thump);
+        lArmX = THREE.MathUtils.lerp(lArmX, -0.22, thump);
+        lArmY = THREE.MathUtils.lerp(lArmY, -1.16, thump);
+        lArmZ = THREE.MathUtils.lerp(lArmZ, -0.34, thump);
+        lForeArmY = THREE.MathUtils.lerp(lForeArmY, -1.62, thump);
+        // Martelo firme na mão direita ao lado
+        rArmY = THREE.MathUtils.lerp(rArmY, 0.28, thump);
+        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.96, thump);
+        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.88, thump);
+        headPitch = -0.12 * thump;
+      } else {
+        const roar = Math.sin(((p - 0.46) / 0.54) * Math.PI);
+        modelY += 0.05 * roar;
+        spinePitch = THREE.MathUtils.lerp(spinePitch, -0.24, roar);
+        lArmY = THREE.MathUtils.lerp(lArmY, -0.28, roar);
+        lArmZ = THREE.MathUtils.lerp(lArmZ, -0.58, roar);
+        lForeArmY = THREE.MathUtils.lerp(lForeArmY, -0.78, roar);
+        rArmY = THREE.MathUtils.lerp(rArmY, 0.36, roar);
+        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.54, roar);
+        headPitch = -0.26 * roar;
+      }
+    } else if (skillKind === 'laminaDeAgua') {
+      // E — Investida Tectônica: posiciona o martelo lateralmente, inclina o corpo para frente, corre pesado e dá ombrada no fim
+      const surge = p < 0.8 ? Math.sin(((p / 0.8) * Math.PI) / 2) : 1 - (p - 0.8) / 0.2;
+      const ram = p > 0.65 ? Math.sin(((p - 0.65) / 0.35) * Math.PI) : 0;
+      const chargeStride = Math.sin(p * Math.PI * 4);
+      modelY -= 0.14 * surge;
+      modelZ += 0.18 * surge;
+      hipPitch = THREE.MathUtils.lerp(hipPitch, 0.26, surge);
+      hipYaw = THREE.MathUtils.lerp(hipYaw, -0.34, surge) + ram * 0.48;
+      spinePitch = THREE.MathUtils.lerp(spinePitch, 0.48, surge);
+      spineYaw = THREE.MathUtils.lerp(spineYaw, -0.32, surge) + ram * 0.52;
+      leftHipX = THREE.MathUtils.lerp(leftHipX, -0.62 * chargeStride, surge);
+      leftKneeX = THREE.MathUtils.lerp(leftKneeX, 0.92, surge);
+      rightHipX = THREE.MathUtils.lerp(rightHipX, 0.62 * chargeStride, surge);
+      rightKneeX = THREE.MathUtils.lerp(rightKneeX, 0.68, surge);
+      // Martelo posicionado lateralmente ao lado direito
+      rArmX = THREE.MathUtils.lerp(rArmX, 0.28, surge);
+      rArmY = THREE.MathUtils.lerp(rArmY, -0.32, surge);
+      rArmZ = THREE.MathUtils.lerp(rArmZ, 0.96, surge);
+      rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.68, surge);
+      rHandZ = THREE.MathUtils.lerp(rHandZ, -0.26, surge);
+      // Ombro e braço esquerdo à frente para empurrar inimigos
+      lShoulderZ = THREE.MathUtils.lerp(lShoulderZ, 0.24, ram);
+      lArmY = THREE.MathUtils.lerp(lArmY, -0.68, surge);
+      lArmZ = THREE.MathUtils.lerp(lArmZ, -0.82 + ram * 0.28, surge);
+      lForeArmY = THREE.MathUtils.lerp(lForeArmY, -1.68, surge);
+      runeGlow = 2.5 + ram * 1.4;
+    } else {
+      // R — Despertar do Colosso: finca o martelo no chão, runas brilham intensamente, estende a outra mão para o Colosso
+      runeGlow = 2.4 + Math.sin(Math.min(1, p * 1.5) * Math.PI * 0.5) * 3.2;
+      if (p < 0.42) {
+        const plant = Math.sin(((p / 0.42) * Math.PI) / 2);
+        modelY -= 0.14 * plant;
+        spinePitch = THREE.MathUtils.lerp(spinePitch, 0.34, plant);
+        rArmY = THREE.MathUtils.lerp(rArmY, 0.56, plant);
+        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.74, plant);
+        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.36, plant);
+        rHandZ = THREE.MathUtils.lerp(rHandZ, -0.44, plant);
+        lArmY = THREE.MathUtils.lerp(lArmY, -0.48, plant);
+        lArmZ = THREE.MathUtils.lerp(lArmZ, -0.84, plant);
+      } else {
+        const open = Math.sin((((p - 0.42) / 0.58) * Math.PI) / 2);
+        modelY -= 0.08;
+        spinePitch = THREE.MathUtils.lerp(0.34, 0.06, open);
+        spineYaw = THREE.MathUtils.lerp(0, -0.18, open);
+        rArmY = THREE.MathUtils.lerp(0.56, 0.48, open);
+        rArmZ = 0.74;
+        rForeArmY = 0.38;
+        rHandZ = -0.42;
+        lArmX = 0.08 * open;
+        lArmY = THREE.MathUtils.lerp(-0.48, -1.28, open);
+        lArmZ = THREE.MathUtils.lerp(-0.84, -0.18, open);
+        lForeArmY = THREE.MathUtils.lerp(-0.85, -0.12, open);
+        headPitch = -0.14 * open;
+      }
+    }
+  } else if (dashProgress !== null && dashProgress !== undefined) {
+    // Investida pesada de ombro segurando o martelo lateralmente
     const p = dashProgress;
     const surge =
       p < 0.72 ? Math.sin(((p / 0.72) * Math.PI) / 2) : 1 - (p - 0.72) / 0.28;
-    modelY -= 0.11 * surge;
-    modelZ += 0.1 * surge;
-    hipPitch = THREE.MathUtils.lerp(hipPitch, 0.22, surge);
-    hipYaw = THREE.MathUtils.lerp(hipYaw, -0.34, surge);
+    const ram = p > 0.55 ? Math.sin(((p - 0.55) / 0.45) * Math.PI) : 0;
+    modelY -= 0.12 * surge;
+    modelZ += 0.14 * surge;
+    hipPitch = THREE.MathUtils.lerp(hipPitch, 0.24, surge);
+    hipYaw = THREE.MathUtils.lerp(hipYaw, -0.34, surge) + ram * 0.42;
     leftHipX = THREE.MathUtils.lerp(leftHipX, -0.58, surge);
     leftKneeX = THREE.MathUtils.lerp(leftKneeX, 0.9, surge);
     rightHipX = THREE.MathUtils.lerp(rightHipX, 0.34, surge);
     rightKneeX = THREE.MathUtils.lerp(rightKneeX, 0.52, surge);
-    spinePitch = THREE.MathUtils.lerp(spinePitch, 0.34, surge);
-    spineYaw = THREE.MathUtils.lerp(spineYaw, -0.32, surge);
-    rArmY = THREE.MathUtils.lerp(rArmY, 0.22, surge);
+    spinePitch = THREE.MathUtils.lerp(spinePitch, 0.4, surge);
+    spineYaw = THREE.MathUtils.lerp(spineYaw, -0.32, surge) + ram * 0.46;
+    rArmX = THREE.MathUtils.lerp(rArmX, 0.26, surge);
+    rArmY = THREE.MathUtils.lerp(rArmY, -0.26, surge);
     rArmZ = THREE.MathUtils.lerp(rArmZ, 0.96, surge);
-    rForeArmY = THREE.MathUtils.lerp(rForeArmY, 1.35, surge);
+    rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.78, surge);
     rHandZ = THREE.MathUtils.lerp(rHandZ, -0.25, surge);
-    lArmY = THREE.MathUtils.lerp(lArmY, -0.52, surge);
-    lArmZ = THREE.MathUtils.lerp(lArmZ, -0.95, surge);
+    lShoulderZ = THREE.MathUtils.lerp(lShoulderZ, 0.22, ram);
+    lArmY = THREE.MathUtils.lerp(lArmY, -0.58, surge);
+    lArmZ = THREE.MathUtils.lerp(lArmZ, -0.92 + ram * 0.25, surge);
     lForeArmY = THREE.MathUtils.lerp(lForeArmY, -1.68, surge);
+    runeGlow = 1.9 + surge * 1.1;
   } else if (attackProgress !== null) {
+    // Ataque básico — Martelada: segura o martelo com as duas mãos e desfere golpe horizontal pesado com rotação de tronco
     const p = attackProgress;
-    if (comboStep === 0) {
-      // Golpe 1: Varredura Horizontal Pesada da Direita para a Esquerda pela frente
-      if (p < 0.28) {
-        const ease = Math.sin(((p / 0.28) * Math.PI) / 2);
-        hipYaw = THREE.MathUtils.lerp(hipYaw, -0.35, ease);
-        spineYaw = THREE.MathUtils.lerp(spineYaw, -0.42, ease);
-        rShoulderY = THREE.MathUtils.lerp(rShoulderY, -0.12, ease);
-        rArmY = THREE.MathUtils.lerp(rArmY, -0.32, ease);
-        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.56, ease);
-        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.48, ease);
-        rHandX = THREE.MathUtils.lerp(rHandX, 0.04, ease);
-        rHandZ = THREE.MathUtils.lerp(rHandZ, -0.24, ease);
-        lArmY = THREE.MathUtils.lerp(lArmY, -0.36, ease);
-        headYaw = 0.34 * ease;
-      } else if (p < 0.62) {
-        const snap = 1 - Math.pow(1 - (p - 0.28) / 0.34, 2.3);
-        modelZ += 0.11 * snap;
-        hipYaw = THREE.MathUtils.lerp(-0.35, 0.3, snap);
-        spineYaw = THREE.MathUtils.lerp(-0.42, 0.38, snap);
-        spinePitch = THREE.MathUtils.lerp(spinePitch, 0.24, snap);
-        rShoulderY = THREE.MathUtils.lerp(-0.12, 0.18, snap);
+    runeGlow = 1.4 + Math.sin(Math.min(1, p / 0.65) * Math.PI) * 3.1;
+    if (comboStep % 2 === 0) {
+      // Golpe Horizontal Pesado (Direita -> Esquerda) com as duas mãos
+      if (p < 0.3) {
+        const ease = Math.sin(((p / 0.3) * Math.PI) / 2);
+        hipYaw = THREE.MathUtils.lerp(hipYaw, -0.38, ease);
+        spineYaw = THREE.MathUtils.lerp(spineYaw, -0.48, ease);
+        spinePitch = THREE.MathUtils.lerp(spinePitch, 0.08, ease);
+        rShoulderY = THREE.MathUtils.lerp(rShoulderY, -0.14, ease);
+        rArmY = THREE.MathUtils.lerp(rArmY, -0.28, ease);
+        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.48, ease);
+        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.58, ease);
+        rHandX = THREE.MathUtils.lerp(rHandX, 0.14, ease);
+        rHandZ = THREE.MathUtils.lerp(rHandZ, -0.26, ease);
+        lArmY = THREE.MathUtils.lerp(lArmY, -0.94, ease);
+        lArmZ = THREE.MathUtils.lerp(lArmZ, -0.46, ease);
+        lForeArmY = THREE.MathUtils.lerp(lForeArmY, -0.82, ease);
+        headYaw = 0.36 * ease;
+      } else if (p < 0.64) {
+        const snap = 1 - Math.pow(1 - (p - 0.3) / 0.34, 2.3);
+        modelZ += 0.12 * snap;
+        hipYaw = THREE.MathUtils.lerp(-0.38, 0.38, snap);
+        spineYaw = THREE.MathUtils.lerp(-0.48, 0.48, snap);
+        spinePitch = THREE.MathUtils.lerp(0.08, 0.24, snap);
+        rShoulderY = THREE.MathUtils.lerp(-0.14, 0.18, snap);
         rArmX = 0;
-        rArmY = THREE.MathUtils.lerp(-0.32, 0.72, snap);
-        rArmZ = THREE.MathUtils.lerp(0.56, 0.26, snap);
+        rArmY = THREE.MathUtils.lerp(-0.28, 0.92, snap);
+        rArmZ = THREE.MathUtils.lerp(0.48, 0.28, snap);
         rForeArmX = 0;
-        rForeArmY = THREE.MathUtils.lerp(0.48, 0.36, snap);
-        rHandX = THREE.MathUtils.lerp(0.04, 0.08, snap);
-        rHandZ = THREE.MathUtils.lerp(-0.24, -0.2, snap);
-        lArmY = THREE.MathUtils.lerp(-0.36, -0.68, snap);
-        lArmZ = THREE.MathUtils.lerp(lArmZ, -0.78, snap);
-        headYaw = THREE.MathUtils.lerp(0.34, -0.34, snap);
+        rForeArmY = THREE.MathUtils.lerp(0.58, 0.38, snap);
+        rHandX = THREE.MathUtils.lerp(0.14, 0.22, snap);
+        rHandZ = THREE.MathUtils.lerp(-0.26, -0.22, snap);
+        lArmY = THREE.MathUtils.lerp(-0.94, -0.28, snap);
+        lArmZ = THREE.MathUtils.lerp(-0.46, -0.62, snap);
+        lForeArmY = THREE.MathUtils.lerp(-0.82, -0.68, snap);
+        headYaw = THREE.MathUtils.lerp(0.36, -0.36, snap);
       } else {
-        const rec = 1 - Math.pow((p - 0.62) / 0.38, 0.72);
-        modelZ += 0.11 * rec;
-        hipYaw = THREE.MathUtils.lerp(hipYaw, 0.3, rec);
-        spineYaw = THREE.MathUtils.lerp(spineYaw, 0.38, rec);
+        const rec = 1 - Math.pow((p - 0.64) / 0.36, 0.72);
+        modelZ += 0.12 * rec;
+        hipYaw = THREE.MathUtils.lerp(hipYaw, 0.38, rec);
+        spineYaw = THREE.MathUtils.lerp(spineYaw, 0.48, rec);
         spinePitch = THREE.MathUtils.lerp(spinePitch, 0.24, rec);
         rShoulderY = THREE.MathUtils.lerp(rShoulderY, 0.18, rec);
-        rArmY = THREE.MathUtils.lerp(rArmY, 0.72, rec);
-        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.26, rec);
-        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.36, rec);
-        rHandX = THREE.MathUtils.lerp(rHandX, 0.08, rec);
-        rHandZ = THREE.MathUtils.lerp(rHandZ, -0.2, rec);
-        headYaw = THREE.MathUtils.lerp(headYaw, -0.34, rec);
-      }
-    } else if (comboStep === 1) {
-      // Golpe 2: Revés Pesado da Esquerda para a Direita pela frente
-      if (p < 0.28) {
-        const ease = Math.sin(((p / 0.28) * Math.PI) / 2);
-        hipYaw = THREE.MathUtils.lerp(hipYaw, 0.3, ease);
-        spineYaw = THREE.MathUtils.lerp(spineYaw, 0.38, ease);
-        rShoulderY = THREE.MathUtils.lerp(rShoulderY, 0.18, ease);
-        rArmY = THREE.MathUtils.lerp(rArmY, 0.72, ease);
-        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.28, ease);
-        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.56, ease);
-        rHandX = THREE.MathUtils.lerp(rHandX, 0.08, ease);
-        rHandZ = THREE.MathUtils.lerp(rHandZ, -0.22, ease);
-        lArmY = THREE.MathUtils.lerp(lArmY, -0.64, ease);
-        lArmZ = THREE.MathUtils.lerp(lArmZ, -0.82, ease);
-        headYaw = -0.34 * ease;
-      } else if (p < 0.62) {
-        const snap = 1 - Math.pow(1 - (p - 0.28) / 0.34, 2.3);
-        modelZ += 0.11 * snap;
-        hipYaw = THREE.MathUtils.lerp(0.3, -0.34, snap);
-        spineYaw = THREE.MathUtils.lerp(0.38, -0.4, snap);
-        spinePitch = THREE.MathUtils.lerp(spinePitch, 0.24, snap);
-        rShoulderY = THREE.MathUtils.lerp(0.18, -0.1, snap);
-        rArmX = 0;
-        rArmY = THREE.MathUtils.lerp(0.72, -0.1, snap);
-        rArmZ = THREE.MathUtils.lerp(0.28, 0.48, snap);
-        rForeArmX = 0;
-        rForeArmY = THREE.MathUtils.lerp(0.56, 0.34, snap);
-        rHandX = THREE.MathUtils.lerp(0.08, -0.06, snap);
-        rHandZ = THREE.MathUtils.lerp(-0.22, -0.2, snap);
-        lArmY = THREE.MathUtils.lerp(-0.64, 0.18, snap);
-        lArmZ = THREE.MathUtils.lerp(-0.82, -1.04, snap);
-        headYaw = THREE.MathUtils.lerp(-0.34, 0.36, snap);
-      } else {
-        const rec = 1 - Math.pow((p - 0.62) / 0.38, 0.72);
-        modelZ += 0.11 * rec;
-        hipYaw = THREE.MathUtils.lerp(hipYaw, -0.34, rec);
-        spineYaw = THREE.MathUtils.lerp(spineYaw, -0.4, rec);
-        spinePitch = THREE.MathUtils.lerp(spinePitch, 0.24, rec);
-        rShoulderY = THREE.MathUtils.lerp(rShoulderY, -0.1, rec);
-        rArmY = THREE.MathUtils.lerp(rArmY, -0.1, rec);
-        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.48, rec);
-        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.34, rec);
-        rHandX = THREE.MathUtils.lerp(rHandX, -0.06, rec);
-        rHandZ = THREE.MathUtils.lerp(rHandZ, -0.2, rec);
-        headYaw = THREE.MathUtils.lerp(headYaw, 0.36, rec);
+        rArmY = THREE.MathUtils.lerp(rArmY, 0.92, rec);
+        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.28, rec);
+        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.38, rec);
+        rHandX = THREE.MathUtils.lerp(rHandX, 0.22, rec);
+        rHandZ = THREE.MathUtils.lerp(rHandZ, -0.22, rec);
+        lArmY = THREE.MathUtils.lerp(lArmY, -0.28, rec);
+        lArmZ = THREE.MathUtils.lerp(lArmZ, -0.62, rec);
+        lForeArmY = THREE.MathUtils.lerp(lForeArmY, -0.68, rec);
+        headYaw = THREE.MathUtils.lerp(headYaw, -0.36, rec);
       }
     } else {
-      // Golpe 3: Esmagamento Vertical da Forja (ergue o martelo bem alto e esmaga à frente)
-      if (p < 0.34) {
-        const lift = Math.sin(((p / 0.34) * Math.PI) / 2);
-        modelY += 0.08 * lift;
-        spinePitch = THREE.MathUtils.lerp(spinePitch, -0.26, lift);
-        lShoulderZ = THREE.MathUtils.lerp(lShoulderZ, 0.28, lift);
-        lArmY = THREE.MathUtils.lerp(lArmY, -0.34, lift);
-        lArmZ = THREE.MathUtils.lerp(lArmZ, 1.08, lift);
-        lForeArmX = 0;
-        lForeArmY = THREE.MathUtils.lerp(lForeArmY, -0.36, lift);
-        rShoulderZ = THREE.MathUtils.lerp(rShoulderZ, -0.32, lift);
-        rArmX = THREE.MathUtils.lerp(rArmX, 0, lift);
-        rArmY = THREE.MathUtils.lerp(rArmY, 0.24, lift);
-        rArmZ = THREE.MathUtils.lerp(rArmZ, -1.24, lift);
+      // Golpe Horizontal Pesado de Revés (Esquerda -> Direita) com as duas mãos
+      if (p < 0.3) {
+        const ease = Math.sin(((p / 0.3) * Math.PI) / 2);
+        hipYaw = THREE.MathUtils.lerp(hipYaw, 0.36, ease);
+        spineYaw = THREE.MathUtils.lerp(spineYaw, 0.46, ease);
+        spinePitch = THREE.MathUtils.lerp(spinePitch, 0.08, ease);
+        rShoulderY = THREE.MathUtils.lerp(rShoulderY, 0.18, ease);
+        rArmY = THREE.MathUtils.lerp(rArmY, 0.9, ease);
+        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.3, ease);
+        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.56, ease);
+        rHandX = THREE.MathUtils.lerp(rHandX, 0.18, ease);
+        rHandZ = THREE.MathUtils.lerp(rHandZ, -0.24, ease);
+        lArmY = THREE.MathUtils.lerp(lArmY, -0.28, ease);
+        lArmZ = THREE.MathUtils.lerp(lArmZ, -0.64, ease);
+        lForeArmY = THREE.MathUtils.lerp(lForeArmY, -0.66, ease);
+        headYaw = -0.34 * ease;
+      } else if (p < 0.64) {
+        const snap = 1 - Math.pow(1 - (p - 0.3) / 0.34, 2.3);
+        modelZ += 0.12 * snap;
+        hipYaw = THREE.MathUtils.lerp(0.36, -0.38, snap);
+        spineYaw = THREE.MathUtils.lerp(0.46, -0.48, snap);
+        spinePitch = THREE.MathUtils.lerp(0.08, 0.24, snap);
+        rShoulderY = THREE.MathUtils.lerp(0.18, -0.12, snap);
+        rArmX = 0;
+        rArmY = THREE.MathUtils.lerp(0.9, -0.24, snap);
+        rArmZ = THREE.MathUtils.lerp(0.3, 0.52, snap);
         rForeArmX = 0;
-        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.28, lift);
-        rHandX = THREE.MathUtils.lerp(rHandX, 0, lift);
-        rHandZ = THREE.MathUtils.lerp(rHandZ, 0.72, lift);
-        headPitch = -0.18 * lift;
-      } else if (p < 0.66) {
-        const slam = Math.pow((p - 0.34) / 0.32, 1.65);
-        modelY = THREE.MathUtils.lerp(0.08, -0.16, slam);
-        modelZ += 0.14 * slam;
-        hipPitch = THREE.MathUtils.lerp(hipPitch, 0.2, slam);
-        spinePitch = THREE.MathUtils.lerp(-0.26, 0.52, slam);
-        leftHipX = THREE.MathUtils.lerp(leftHipX, -0.52, slam);
-        leftKneeX = THREE.MathUtils.lerp(leftKneeX, 0.92, slam);
-        leftFootX = THREE.MathUtils.lerp(leftFootX, -0.36, slam);
-        rightHipX = THREE.MathUtils.lerp(rightHipX, -0.38, slam);
-        rightKneeX = THREE.MathUtils.lerp(rightKneeX, 0.8, slam);
-        rightFootX = THREE.MathUtils.lerp(rightFootX, -0.36, slam);
-        lShoulderZ = THREE.MathUtils.lerp(0.28, -0.12, slam);
-        lArmY = THREE.MathUtils.lerp(-0.34, -0.78, slam);
-        lArmZ = THREE.MathUtils.lerp(1.08, -0.52, slam);
-        lForeArmY = THREE.MathUtils.lerp(-0.36, -0.34, slam);
-        rShoulderZ = THREE.MathUtils.lerp(-0.32, 0.14, slam);
-        rArmY = THREE.MathUtils.lerp(0.24, 0.72, slam);
-        rArmZ = THREE.MathUtils.lerp(-1.24, 0.74, slam);
-        rForeArmY = THREE.MathUtils.lerp(0.28, 0.3, slam);
-        rHandX = THREE.MathUtils.lerp(0, 0.28, slam);
-        rHandZ = THREE.MathUtils.lerp(0.72, -0.35, slam);
-        headPitch = THREE.MathUtils.lerp(-0.18, 0.16, slam);
+        rForeArmY = THREE.MathUtils.lerp(0.56, 0.44, snap);
+        rHandX = THREE.MathUtils.lerp(0.18, -0.06, snap);
+        rHandZ = THREE.MathUtils.lerp(-0.24, -0.22, snap);
+        lArmY = THREE.MathUtils.lerp(-0.28, -0.96, snap);
+        lArmZ = THREE.MathUtils.lerp(-0.64, -0.46, snap);
+        lForeArmY = THREE.MathUtils.lerp(-0.66, -0.88, snap);
+        headYaw = THREE.MathUtils.lerp(-0.34, 0.36, snap);
       } else {
-        const rec = 1 - Math.pow((p - 0.66) / 0.34, 0.7);
-        modelY -= 0.16 * rec;
-        modelZ += 0.14 * rec;
-        hipPitch = THREE.MathUtils.lerp(hipPitch, 0.2, rec);
-        spinePitch = THREE.MathUtils.lerp(spinePitch, 0.52, rec);
-        leftHipX = THREE.MathUtils.lerp(leftHipX, -0.52, rec);
-        leftKneeX = THREE.MathUtils.lerp(leftKneeX, 0.92, rec);
-        rightHipX = THREE.MathUtils.lerp(rightHipX, -0.38, rec);
-        rightKneeX = THREE.MathUtils.lerp(rightKneeX, 0.8, rec);
-        lArmY = THREE.MathUtils.lerp(lArmY, -0.78, rec);
-        lArmZ = THREE.MathUtils.lerp(lArmZ, -0.52, rec);
-        lForeArmY = THREE.MathUtils.lerp(lForeArmY, -0.34, rec);
-        rArmY = THREE.MathUtils.lerp(rArmY, 0.72, rec);
-        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.74, rec);
-        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.3, rec);
-        rHandX = THREE.MathUtils.lerp(rHandX, 0.28, rec);
-        rHandZ = THREE.MathUtils.lerp(rHandZ, -0.35, rec);
+        const rec = 1 - Math.pow((p - 0.64) / 0.36, 0.72);
+        modelZ += 0.12 * rec;
+        hipYaw = THREE.MathUtils.lerp(hipYaw, -0.38, rec);
+        spineYaw = THREE.MathUtils.lerp(spineYaw, -0.48, rec);
+        spinePitch = THREE.MathUtils.lerp(spinePitch, 0.24, rec);
+        rShoulderY = THREE.MathUtils.lerp(rShoulderY, -0.12, rec);
+        rArmY = THREE.MathUtils.lerp(rArmY, -0.24, rec);
+        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.52, rec);
+        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.44, rec);
+        rHandX = THREE.MathUtils.lerp(rHandX, -0.06, rec);
+        rHandZ = THREE.MathUtils.lerp(rHandZ, -0.22, rec);
+        lArmY = THREE.MathUtils.lerp(lArmY, -0.96, rec);
+        lArmZ = THREE.MathUtils.lerp(lArmZ, -0.46, rec);
+        lForeArmY = THREE.MathUtils.lerp(lForeArmY, -0.88, rec);
+        headYaw = THREE.MathUtils.lerp(headYaw, 0.36, rec);
       }
     }
   }
@@ -4093,8 +4565,26 @@ export function applyFrancisCombatAnimation(
     headPitch -= 0.12 * flinch;
   }
 
+  if (fp.hammerGroup) fp.hammerGroup.visible = hammerInHand;
+  if (fp.droppedHammer) fp.droppedHammer.visible = !hammerInHand;
+  if (fp.hammerRuneMats) {
+    for (const rm of fp.hammerRuneMats) {
+      rm.emissiveIntensity = runeGlow;
+    }
+  }
+  if (fp.mountainArmorPlates) {
+    const showPlates = armorPlateScale > 0.02;
+    for (const plate of fp.mountainArmorPlates) {
+      plate.visible = showPlates;
+      if (showPlates) plate.scale.setScalar(armorPlateScale);
+    }
+  }
+  if (fp.mountainCrackMat) {
+    fp.mountainCrackMat.emissiveIntensity = armorCrackIntensity;
+  }
+
   fp.modelRoot.position.set(0, modelY, modelZ);
-  fp.modelRoot.rotation.set(0, 0, 0);
+  fp.modelRoot.rotation.set(modelRotX, modelRotY, modelRotZ);
   poseMartinsBone(fp.hips, hipPitch, hipYaw, hipRoll);
   poseMartinsBone(fp.leftUpLeg, leftHipX, leftHipY, leftHipZ);
   poseMartinsBone(fp.rightUpLeg, rightHipX, rightHipY, rightHipZ);
@@ -4147,6 +4637,15 @@ export interface ElyAnimParts {
   leftForeArm?: MartinsBoneHandle;
   rightArm?: MartinsBoneHandle;
   rightForeArm?: MartinsBoneHandle;
+  eyeMats?: THREE.MeshStandardMaterial[];
+  fortressPlates?: Array<{
+    mesh: THREE.Object3D;
+    openPos: [number, number, number];
+    closedPos: [number, number, number];
+    openRot: [number, number, number];
+    closedRot: [number, number, number];
+  }>;
+  colossusRuneCrackMat?: THREE.MeshStandardMaterial;
   materials: THREE.MeshStandardMaterial[];
 }
 
@@ -4177,7 +4676,24 @@ export interface FrancisAnimParts {
   rightHand?: MartinsBoneHandle;
   leftFingers: MartinsFingerBone[];
   rightFingers: MartinsFingerBone[];
+  hammerGroup?: THREE.Group;
+  droppedHammer?: THREE.Group;
+  hammerRuneMats?: THREE.MeshStandardMaterial[];
+  mountainArmorPlates?: THREE.Group[];
+  mountainCrackMat?: THREE.MeshStandardMaterial;
+  bodyMaterials?: THREE.MeshStandardMaterial[];
   materials: THREE.MeshStandardMaterial[];
+}
+
+export interface FrancisColossusRig {
+  group: THREE.Group;
+  bodyGroup: THREE.Group;
+  parts: ElyAnimParts;
+  auraRing: THREE.Mesh;
+  fortressDome: THREE.Mesh;
+  hpBarGroup: THREE.Group;
+  hpFill: THREE.Mesh;
+  shieldFill: THREE.Mesh;
 }
 
 export interface CharacterRig {
@@ -4713,6 +5229,7 @@ export function createCharacterMesh(
       loaded: false,
       leftFingers: [],
       rightFingers: [],
+      bodyMaterials: [],
       materials: [],
     };
     francisParts = parts;
@@ -4736,6 +5253,7 @@ export function createCharacterMesh(
               const c = mat.clone();
               if (c instanceof THREE.MeshStandardMaterial) {
                 parts.materials.push(c);
+                parts.bodyMaterials?.push(c);
               }
               if (deathPrepared) {
                 if (c.userData.__deathBaseOpacity === undefined) {
@@ -4750,6 +5268,7 @@ export function createCharacterMesh(
             m.material = c;
             if (c instanceof THREE.MeshStandardMaterial) {
               parts.materials.push(c);
+              parts.bodyMaterials?.push(c);
             }
             if (deathPrepared) {
               if (c.userData.__deathBaseOpacity === undefined) {
@@ -4787,8 +5306,33 @@ export function createCharacterMesh(
       parts.leftFingers = captureMartinsFingers(cloned, 'Left');
       parts.rightFingers = captureMartinsFingers(cloned, 'Right');
 
+      const registerWeaponOpacity = (rootObj: THREE.Object3D, collectMat = true) => {
+        rootObj.traverse((obj) => {
+          if ((obj as THREE.Mesh).isMesh) {
+            const hm = obj as THREE.Mesh;
+            hm.castShadow = true;
+            hm.receiveShadow = true;
+            const mats = Array.isArray(hm.material) ? hm.material : [hm.material];
+            for (const mat of mats) {
+              if (collectMat && mat instanceof THREE.MeshStandardMaterial) {
+                parts.materials.push(mat);
+              }
+              if (deathPrepared && mat) {
+                if (mat.userData.__deathBaseOpacity === undefined) {
+                  mat.userData.__deathBaseOpacity = mat.opacity;
+                }
+                mat.transparent = true;
+              }
+            }
+          }
+        });
+      };
+
       if (parts.rightHand) {
-        const hammer = createFrancisHammerMesh();
+        const { hammer, runeMats } = createFrancisHammerMesh();
+        for (const rm of runeMats) {
+          rm.userData.__francisRuneMat = true;
+        }
         // Alinha o cabo ao eixo de pegada da mão direita (+X local da RightHand)
         hammer.position.set(0.02, 0.038, 0.0);
         hammer.rotation.set(0, 0, -Math.PI / 2);
@@ -4799,7 +5343,10 @@ export function createCharacterMesh(
             hm.receiveShadow = true;
             const mats = Array.isArray(hm.material) ? hm.material : [hm.material];
             for (const mat of mats) {
-              if (mat instanceof THREE.MeshStandardMaterial) {
+              if (
+                mat instanceof THREE.MeshStandardMaterial &&
+                !mat.userData.__francisRuneMat
+              ) {
                 parts.materials.push(mat);
               }
               if (deathPrepared && mat) {
@@ -4812,7 +5359,72 @@ export function createCharacterMesh(
           }
         });
         parts.rightHand.bone.add(hammer);
+        parts.hammerGroup = hammer;
+        parts.hammerRuneMats = runeMats;
+
+        // Martelo caído no chão (visível apenas quando Suprimido)
+        const dropped = createFrancisHammerMesh();
+        dropped.hammer.scale.setScalar(tpl.scale);
+        dropped.hammer.position.set(0.56, 0.12, 0.28);
+        dropped.hammer.rotation.set(Math.PI * 0.48, 0.42, 0.22);
+        dropped.hammer.visible = false;
+        for (const rm of dropped.runeMats) {
+          rm.emissiveIntensity = 0;
+        }
+        registerWeaponOpacity(dropped.hammer, false);
+        modelRoot.add(dropped.hammer);
+        parts.droppedHammer = dropped.hammer;
       }
+
+      // Placas de pedra com rachaduras douradas para W — Pele da Montanha
+      const armorStoneMat = new THREE.MeshStandardMaterial({
+        color: 0x57534e,
+        roughness: 0.92,
+        metalness: 0.12,
+        flatShading: true,
+      });
+      const armorCrackMat = new THREE.MeshStandardMaterial({
+        color: 0xfde68a,
+        emissive: 0xf59e0b,
+        emissiveIntensity: 1.6,
+        roughness: 0.25,
+        metalness: 0.15,
+      });
+      parts.mountainCrackMat = armorCrackMat;
+      parts.mountainArmorPlates = [];
+      const attachStonePlate = (
+        boneHandle: MartinsBoneHandle | undefined,
+        sx: number,
+        sy: number,
+        sz: number,
+        px: number,
+        py: number,
+        pz: number,
+        rx = 0,
+        ry = 0,
+        rz = 0,
+      ) => {
+        if (!boneHandle) return;
+        const plate = new THREE.Group();
+        const slab = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), armorStoneMat);
+        const crack = new THREE.Mesh(
+          new THREE.BoxGeometry(sx * 0.88, sy * 0.22, sz * 1.06),
+          armorCrackMat,
+        );
+        crack.rotation.z = 0.28;
+        plate.add(slab, crack);
+        plate.position.set(px, py, pz);
+        plate.rotation.set(rx, ry, rz);
+        plate.visible = false;
+        registerWeaponOpacity(plate, false);
+        boneHandle.bone.add(plate);
+        parts.mountainArmorPlates!.push(plate);
+      };
+      attachStonePlate(parts.spine2, 0.34, 0.2, 0.26, 0, 0.04, 0.02);
+      attachStonePlate(parts.leftArm, 0.16, 0.13, 0.16, -0.02, 0.02, 0, 0, 0, 0.2);
+      attachStonePlate(parts.rightArm, 0.16, 0.13, 0.16, 0.02, 0.02, 0, 0, 0, -0.2);
+      attachStonePlate(parts.leftForeArm, 0.13, 0.16, 0.14, 0, 0.08, 0);
+      attachStonePlate(parts.rightForeArm, 0.13, 0.16, 0.14, 0, 0.08, 0);
 
       parts.loaded = true;
 
@@ -5210,6 +5822,602 @@ export function createCharacterMesh(
     skinnedHeroParts,
     auraRing,
     primaryMat,
+  };
+}
+
+export function applyFrancisColossusCombatAnimation(
+  ep: ElyAnimParts,
+  params: {
+    elapsed: number;
+    walkPhase: number;
+    runBlend: number;
+    turnLean: number;
+    attackProgress: number | null;
+    comboStep: number;
+    skillKind?: BielSkillId | null;
+    skillProgress?: number | null;
+    fortalezaActive?: boolean;
+    hurtIntensity?: number;
+    awakenProgress?: number | null;
+    colossusStateOverride?: FrancisAnimationShowcaseId | null;
+  },
+): void {
+  if (!ep.loaded) return;
+  const {
+    elapsed,
+    walkPhase,
+    runBlend,
+    turnLean,
+    attackProgress,
+    comboStep,
+    skillKind = null,
+    skillProgress = null,
+    fortalezaActive = false,
+    hurtIntensity = 0,
+    awakenProgress = null,
+    colossusStateOverride = null,
+  } = params;
+
+  const effectiveRunBlend =
+    colossusStateOverride === 'col_correr'
+      ? 1
+      : colossusStateOverride === 'col_caminhar'
+        ? 0.55
+        : runBlend;
+  const idleFactor = Math.max(0, 1 - Math.min(1, effectiveRunBlend * 1.25));
+  const heavyBreath = Math.sin(elapsed * 1.25);
+
+  const rGait = sampleMartinsWalkLeg(walkPhase);
+  const lGait = sampleMartinsWalkLeg(walkPhase + Math.PI);
+  const phaseCos = Math.cos(walkPhase);
+  const phaseSin = Math.sin(walkPhase);
+  const walkComY = -0.058 * Math.cos(walkPhase * 2) - 0.028;
+
+  let modelY = heavyBreath * 0.01 * idleFactor + walkComY * effectiveRunBlend;
+  let modelZ = 0;
+  let modelRotX = 0;
+  let modelRotY = 0;
+  let modelRotZ = 0;
+
+  let hipPitch = 0.04 * idleFactor + 0.1 * effectiveRunBlend;
+  let hipYaw = (-0.05 + heavyBreath * 0.015) * idleFactor + 0.07 * phaseCos * effectiveRunBlend;
+  let hipRoll = -0.04 * phaseSin * effectiveRunBlend + turnLean * 0.32;
+
+  let leftHipX = -0.08 * idleFactor + lGait.hipX * effectiveRunBlend;
+  let leftHipY = 0.08 * idleFactor;
+  let leftHipZ = -0.04 * idleFactor;
+  let rightHipX = 0.08 * idleFactor + rGait.hipX * effectiveRunBlend;
+  let rightHipY = -0.08 * idleFactor;
+  let rightHipZ = 0.04 * idleFactor;
+
+  let leftKneeX = 0.18 * idleFactor + lGait.kneeX * effectiveRunBlend;
+  let rightKneeX = 0.16 * idleFactor + rGait.kneeX * effectiveRunBlend;
+  let leftFootX = -0.1 * idleFactor + lGait.footX * effectiveRunBlend;
+  let rightFootX = -0.1 * idleFactor + rGait.footX * effectiveRunBlend;
+
+  // Criatura antiga e quase sem emoção: cabeça permanece firme
+  let spinePitch = 0.06 * idleFactor + (effectiveRunBlend > 0.65 ? 0.26 : 0.12) * effectiveRunBlend;
+  let spineYaw = 0.05 * idleFactor - 0.08 * phaseCos * effectiveRunBlend;
+  let spineRoll = 0.035 * phaseSin * effectiveRunBlend + turnLean * 0.42;
+  let headPitch = -0.03;
+  let headYaw = 0;
+  let headRoll = 0;
+
+  let lArmX = -0.04 * idleFactor + (-0.34 * phaseCos + 0.02) * effectiveRunBlend;
+  let lArmY = (-0.18 + heavyBreath * 0.015) * idleFactor;
+  let lArmZ = -1.04 * idleFactor - 1.1 * effectiveRunBlend;
+  let lForeArmX = 0.2;
+  let lForeArmY = -0.52 * idleFactor - (0.42 + 0.14 * phaseCos) * effectiveRunBlend;
+  let lForeArmZ = 0.1;
+
+  let rArmX = -0.04 * idleFactor + (0.34 * phaseCos + 0.02) * effectiveRunBlend;
+  let rArmY = (0.18 - heavyBreath * 0.015) * idleFactor;
+  let rArmZ = 1.04 * idleFactor + 1.1 * effectiveRunBlend;
+  let rForeArmX = 0.2;
+  let rForeArmY = 0.52 * idleFactor + (0.42 - 0.14 * phaseCos) * effectiveRunBlend;
+  let rForeArmZ = -0.1;
+
+  let eyeGlow = 2.4;
+  let fortressClose = fortalezaActive ? 1 : 0;
+  let runeCrackGlow = fortalezaActive ? 2.4 : 1.15;
+
+  if (awakenProgress !== null && awakenProgress >= 0 && awakenProgress < 1) {
+    // Sequência do Despertar: braços gigantes emergem primeiro -> tronco e cabeça se formam -> olhos dourados acendem
+    const a = awakenProgress;
+    if (a < 0.42) {
+      const t = Math.sin(((a / 0.42) * Math.PI) / 2);
+      modelY = THREE.MathUtils.lerp(-2.35, -1.25, t);
+      lArmY = 0.15;
+      lArmZ = THREE.MathUtils.lerp(1.18, 0.72, t);
+      lForeArmY = -0.22;
+      rArmY = -0.15;
+      rArmZ = THREE.MathUtils.lerp(-1.18, -0.72, t);
+      rForeArmY = 0.22;
+      headPitch = 0.28;
+      eyeGlow = 0;
+      runeCrackGlow = 1.6 + t * 1.4;
+    } else if (a < 0.78) {
+      const t = 1 - Math.pow(1 - (a - 0.42) / 0.36, 2);
+      modelY = THREE.MathUtils.lerp(-1.25, 0, t);
+      spinePitch = THREE.MathUtils.lerp(0.28, 0.06, t);
+      lArmZ = THREE.MathUtils.lerp(0.72, -1.04, t);
+      lForeArmY = THREE.MathUtils.lerp(-0.22, -0.52, t);
+      rArmZ = THREE.MathUtils.lerp(-0.72, 1.04, t);
+      rForeArmY = THREE.MathUtils.lerp(0.22, 0.52, t);
+      headPitch = THREE.MathUtils.lerp(0.28, -0.08, t);
+      eyeGlow = Math.max(0, (t - 0.5) * 2) * 1.4;
+      runeCrackGlow = 2.6;
+    } else {
+      const t = (a - 0.78) / 0.22;
+      const flare = Math.sin(t * Math.PI);
+      modelY = 0.02 * flare;
+      headPitch = THREE.MathUtils.lerp(-0.08, -0.14, flare);
+      eyeGlow = 2.4 + flare * 3.8;
+      runeCrackGlow = 2.4 + flare * 1.6;
+    }
+  } else if (colossusStateOverride === 'col_atordoado') {
+    const sway = Math.sin(elapsed * 2.4);
+    const flicker = Math.sin(elapsed * 29) * Math.cos(elapsed * 17);
+    modelY = -0.04;
+    spinePitch = -0.12 + sway * 0.06;
+    spineRoll = sway * 0.08;
+    headPitch = -0.16;
+    headYaw = sway * 0.36;
+    headRoll = Math.cos(elapsed * 3.2) * 0.24;
+    lArmZ = -1.16;
+    rArmZ = 1.16;
+    eyeGlow = flicker > -0.15 ? 3.8 : 0.1;
+    runeCrackGlow = 0.65;
+  } else if (colossusStateOverride === 'col_enraizado') {
+    const tug = Math.pow(Math.abs(Math.sin(elapsed * 1.6)), 1.5);
+    const side = Math.sin(elapsed * 1.6) >= 0 ? 1 : -1;
+    spinePitch = 0.14 * tug;
+    spineYaw = side * 0.18 * tug;
+    leftHipX = side > 0 ? -0.22 * tug : -0.08;
+    leftKneeX = side > 0 ? 0.38 * tug : 0.18;
+    rightHipX = side < 0 ? -0.22 * tug : 0.08;
+    rightKneeX = side < 0 ? 0.38 * tug : 0.18;
+    eyeGlow = 2.1;
+  } else if (colossusStateOverride === 'col_suprimido') {
+    modelY = -0.04;
+    spinePitch = 0.18;
+    headPitch = 0.26;
+    lArmZ = -1.24;
+    lForeArmY = -0.22;
+    rArmZ = 1.24;
+    rForeArmY = 0.22;
+    eyeGlow = 0;
+    runeCrackGlow = 0.08;
+  } else if (colossusStateOverride === 'col_morte') {
+    const p = Math.min(1, (elapsed % 2.4) / 2.0);
+    if (p < 0.35) {
+      const t = p / 0.35;
+      modelY = -0.14 * t;
+      spinePitch = 0.18 * t;
+      headPitch = 0.22 * t;
+      eyeGlow = THREE.MathUtils.lerp(2.4, 0.8, t);
+      runeCrackGlow = THREE.MathUtils.lerp(1.2, 0.35, t);
+    } else {
+      const fall = Math.pow((p - 0.35) / 0.65, 1.7);
+      modelY = THREE.MathUtils.lerp(-0.14, -0.78, fall);
+      modelRotX = THREE.MathUtils.lerp(0, 1.28, fall);
+      modelRotZ = 0.12 * fall;
+      lArmZ = THREE.MathUtils.lerp(-1.04, -0.35, fall);
+      rArmZ = THREE.MathUtils.lerp(1.04, 0.35, fall);
+      eyeGlow = Math.max(0, 0.8 * (1 - fall * 1.4));
+      runeCrackGlow = Math.max(0, 0.35 * (1 - fall * 1.3));
+    }
+  } else if (fortalezaActive && skillProgress === null && attackProgress === null) {
+    // Fortaleza Viva (W): cruza os braços defensivamente e fecha as placas de pedra no corpo
+    modelY -= 0.08;
+    spinePitch = 0.14;
+    leftKneeX = Math.max(leftKneeX, 0.36);
+    rightKneeX = Math.max(rightKneeX, 0.34);
+    lArmY = -0.92;
+    lArmZ = -0.4;
+    lForeArmY = -1.46;
+    rArmY = 0.92;
+    rArmZ = 0.4;
+    rForeArmY = 1.46;
+    fortressClose = 1;
+    runeCrackGlow = 2.6 + Math.sin(elapsed * 4.2) * 0.7;
+    eyeGlow = 3.2;
+  }
+
+  if (skillProgress !== null && skillKind !== null) {
+    const p = Math.min(1, Math.max(0, skillProgress));
+    if (skillKind === 'bolaDeFogo') {
+      // Punho da Ruína (Q): ergue os dois braços juntos e golpeia o chão ao mesmo tempo
+      if (p < 0.38) {
+        const lift = Math.sin(((p / 0.38) * Math.PI) / 2);
+        modelY += 0.14 * lift;
+        spinePitch = THREE.MathUtils.lerp(spinePitch, -0.32, lift);
+        rArmY = THREE.MathUtils.lerp(rArmY, 0.24, lift);
+        rArmZ = THREE.MathUtils.lerp(rArmZ, -1.32, lift);
+        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.26, lift);
+        lArmY = THREE.MathUtils.lerp(lArmY, -0.24, lift);
+        lArmZ = THREE.MathUtils.lerp(lArmZ, 1.32, lift);
+        lForeArmY = THREE.MathUtils.lerp(lForeArmY, -0.26, lift);
+        eyeGlow = 3.8;
+      } else if (p < 0.72) {
+        const smash = Math.pow((p - 0.38) / 0.34, 1.65);
+        modelY = THREE.MathUtils.lerp(0.14, -0.24, smash);
+        modelZ += 0.2 * smash;
+        spinePitch = THREE.MathUtils.lerp(-0.32, 0.58, smash);
+        rArmY = THREE.MathUtils.lerp(0.24, 0.94, smash);
+        rArmZ = THREE.MathUtils.lerp(-1.32, 0.62, smash);
+        lArmY = THREE.MathUtils.lerp(-0.24, -0.94, smash);
+        lArmZ = THREE.MathUtils.lerp(1.32, -0.62, smash);
+        runeCrackGlow = 3.4;
+      } else {
+        const rec = 1 - (p - 0.72) / 0.28;
+        modelY -= 0.24 * rec;
+        spinePitch = THREE.MathUtils.lerp(spinePitch, 0.58, rec);
+        rArmY = THREE.MathUtils.lerp(rArmY, 0.94, rec);
+        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.62, rec);
+        lArmY = THREE.MathUtils.lerp(lArmY, -0.94, rec);
+        lArmZ = THREE.MathUtils.lerp(lArmZ, -0.62, rec);
+      }
+    } else if (skillKind === 'estacaDeGelo') {
+      // Fortaleza Viva (W): cruza os braços e fecha as placas de pedra no corpo
+      const brace = Math.sin(Math.min(1, p * 1.4) * Math.PI * 0.5);
+      modelY -= 0.12 * brace;
+      spinePitch = THREE.MathUtils.lerp(spinePitch, 0.16, brace);
+      lArmY = THREE.MathUtils.lerp(lArmY, -0.95, brace);
+      lArmZ = THREE.MathUtils.lerp(lArmZ, -0.38, brace);
+      lForeArmY = THREE.MathUtils.lerp(lForeArmY, -1.48, brace);
+      rArmY = THREE.MathUtils.lerp(rArmY, 0.95, brace);
+      rArmZ = THREE.MathUtils.lerp(rArmZ, 0.38, brace);
+      rForeArmY = THREE.MathUtils.lerp(rForeArmY, 1.48, brace);
+      fortressClose = brace;
+      runeCrackGlow = 1.6 + brace * 2.2;
+      eyeGlow = 3.4;
+    } else if (skillKind === 'laminaDeAgua') {
+      // Passos da Montanha (E): inclina o corpo e avança com passos gigantescos
+      const charge = p < 0.78 ? Math.sin(((p / 0.78) * Math.PI) / 2) : 1 - (p - 0.78) / 0.22;
+      const giantStep = Math.sin(p * Math.PI * 3.5);
+      modelY -= 0.12 * charge + Math.abs(giantStep) * 0.08 * charge;
+      modelZ += 0.22 * charge;
+      spinePitch = THREE.MathUtils.lerp(spinePitch, 0.44, charge);
+      hipPitch = THREE.MathUtils.lerp(hipPitch, 0.2, charge);
+      leftHipX = THREE.MathUtils.lerp(leftHipX, -0.72 * giantStep, charge);
+      leftKneeX = THREE.MathUtils.lerp(leftKneeX, 0.98 * Math.max(0, giantStep), charge);
+      rightHipX = THREE.MathUtils.lerp(rightHipX, 0.72 * giantStep, charge);
+      rightKneeX = THREE.MathUtils.lerp(rightKneeX, 0.98 * Math.max(0, -giantStep), charge);
+      lArmX = THREE.MathUtils.lerp(lArmX, 0.46 * giantStep, charge);
+      rArmX = THREE.MathUtils.lerp(rArmX, -0.46 * giantStep, charge);
+      lArmZ = THREE.MathUtils.lerp(lArmZ, -0.92, charge);
+      rArmZ = THREE.MathUtils.lerp(rArmZ, 0.92, charge);
+    }
+  } else if (attackProgress !== null) {
+    // Ataque básico: golpe lateral amplo alternando os punhos
+    const p = attackProgress;
+    const sweep = p < 0.34 ? -Math.sin(((p / 0.34) * Math.PI) / 2) * 0.35 : p < 0.66 ? Math.sin(((p - 0.34) / 0.32) * (Math.PI / 2)) : 1 - Math.pow((p - 0.66) / 0.34, 0.75);
+    if (comboStep % 2 === 0) {
+      // Soco lateral amplo direito (de fora para dentro)
+      spineYaw = THREE.MathUtils.lerp(spineYaw, 0.56, Math.max(0, sweep)) - (sweep < 0 ? 0.35 : 0);
+      spinePitch = THREE.MathUtils.lerp(spinePitch, 0.22, Math.max(0, sweep));
+      rArmX = THREE.MathUtils.lerp(rArmX, -0.22, Math.abs(sweep));
+      rArmY = sweep < 0 ? -0.58 : THREE.MathUtils.lerp(-0.35, 1.24, sweep);
+      rArmZ = THREE.MathUtils.lerp(rArmZ, 0.18, Math.abs(sweep));
+      rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.24, Math.abs(sweep));
+      modelZ += 0.12 * Math.max(0, sweep);
+    } else {
+      // Soco lateral amplo esquerdo (de fora para dentro)
+      spineYaw = THREE.MathUtils.lerp(spineYaw, -0.56, Math.max(0, sweep)) + (sweep < 0 ? 0.35 : 0);
+      spinePitch = THREE.MathUtils.lerp(spinePitch, 0.22, Math.max(0, sweep));
+      lArmX = THREE.MathUtils.lerp(lArmX, -0.22, Math.abs(sweep));
+      lArmY = sweep < 0 ? 0.58 : THREE.MathUtils.lerp(0.35, -1.24, sweep);
+      lArmZ = THREE.MathUtils.lerp(lArmZ, -0.18, Math.abs(sweep));
+      lForeArmY = THREE.MathUtils.lerp(lForeArmY, -0.24, Math.abs(sweep));
+      modelZ += 0.12 * Math.max(0, sweep);
+    }
+  }
+
+  if (hurtIntensity > 0.02) {
+    spinePitch -= 0.08 * Math.min(1, hurtIntensity);
+  }
+
+  if (ep.eyeMats) {
+    for (const em of ep.eyeMats) {
+      em.emissiveIntensity = eyeGlow;
+    }
+  }
+  if (ep.colossusRuneCrackMat) {
+    ep.colossusRuneCrackMat.emissiveIntensity = runeCrackGlow;
+  }
+  if (ep.fortressPlates) {
+    for (const fp of ep.fortressPlates) {
+      fp.mesh.position.set(
+        THREE.MathUtils.lerp(fp.openPos[0], fp.closedPos[0], fortressClose),
+        THREE.MathUtils.lerp(fp.openPos[1], fp.closedPos[1], fortressClose),
+        THREE.MathUtils.lerp(fp.openPos[2], fp.closedPos[2], fortressClose),
+      );
+      fp.mesh.rotation.set(
+        THREE.MathUtils.lerp(fp.openRot[0], fp.closedRot[0], fortressClose),
+        THREE.MathUtils.lerp(fp.openRot[1], fp.closedRot[1], fortressClose),
+        THREE.MathUtils.lerp(fp.openRot[2], fp.closedRot[2], fortressClose),
+      );
+    }
+  }
+
+  ep.modelRoot.position.set(0, modelY, modelZ);
+  ep.modelRoot.rotation.set(modelRotX, modelRotY, modelRotZ);
+  poseMartinsBone(ep.hips, hipPitch, hipYaw, hipRoll);
+  poseMartinsBone(ep.leftUpLeg, leftHipX, leftHipY, leftHipZ);
+  poseMartinsBone(ep.rightUpLeg, rightHipX, rightHipY, rightHipZ);
+  poseMartinsBone(ep.leftLeg, leftKneeX, 0, 0);
+  poseMartinsBone(ep.rightLeg, rightKneeX, 0, 0);
+  poseMartinsBone(ep.leftFoot, leftFootX, 0, 0);
+  poseMartinsBone(ep.rightFoot, rightFootX, 0, 0);
+  poseMartinsBone(ep.spine, spinePitch * 0.45, spineYaw * 0.45, spineRoll * 0.45);
+  poseMartinsBone(ep.spine1, spinePitch * 0.55, spineYaw * 0.55, spineRoll * 0.55);
+  poseMartinsBone(ep.head, headPitch, headYaw, headRoll);
+  poseMartinsBone(ep.leftArm, lArmX, lArmY, lArmZ);
+  poseMartinsBone(ep.leftForeArm, lForeArmX, lForeArmY, lForeArmZ);
+  poseMartinsBone(ep.rightArm, rArmX, rArmY, rArmZ);
+  poseMartinsBone(ep.rightForeArm, rForeArmX, rForeArmY, rForeArmZ);
+}
+
+export function createFrancisColossusMesh(
+  shadowTex: THREE.Texture,
+): FrancisColossusRig {
+  const group = new THREE.Group();
+  group.add(createContactShadow(shadowTex, 1.55));
+
+  const auraGeo = new THREE.RingGeometry(1.15, 1.48, 36);
+  auraGeo.rotateX(-Math.PI / 2);
+  const auraMat = new THREE.MeshBasicMaterial({
+    color: 0xf59e0b,
+    transparent: true,
+    opacity: 0.72,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const auraRing = new THREE.Mesh(auraGeo, auraMat);
+  auraRing.position.y = 0.05;
+  group.add(auraRing);
+
+  const fortressDome = new THREE.Mesh(
+    new THREE.IcosahedronGeometry(1.85, 1),
+    new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+    }),
+  );
+  fortressDome.position.y = 1.6;
+  fortressDome.visible = false;
+  group.add(fortressDome);
+
+  const bodyGroup = new THREE.Group();
+  group.add(bodyGroup);
+  const modelRoot = new THREE.Group();
+  bodyGroup.add(modelRoot);
+
+  const parts: ElyAnimParts = {
+    modelRoot,
+    loaded: false,
+    materials: [],
+  };
+
+  const attachTemplate = (tpl: CachedHeroGlbTemplate) => {
+    const cloned = SkeletonUtils.clone(tpl.scene) as THREE.Group;
+    cloned.scale.setScalar(tpl.scale);
+    cloned.position.set(tpl.offsetX, tpl.offsetY, tpl.offsetZ);
+    cloned.updateMatrixWorld(true);
+    cloned.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const m = obj as THREE.Mesh;
+        m.castShadow = true;
+        m.receiveShadow = true;
+        m.frustumCulled = false;
+        if (Array.isArray(m.material)) {
+          m.material = m.material.map((mat) => {
+            const c = mat.clone();
+            if (c instanceof THREE.MeshStandardMaterial) parts.materials.push(c);
+            return c;
+          });
+        } else if (m.material) {
+          const c = m.material.clone();
+          m.material = c;
+          if (c instanceof THREE.MeshStandardMaterial) parts.materials.push(c);
+        }
+      }
+    });
+    modelRoot.add(cloned);
+    parts.hips = captureMartinsBone(cloned, 'ElyHips');
+    parts.spine = captureMartinsBone(cloned, 'ElySpine');
+    parts.spine1 = captureMartinsBone(cloned, 'ElySpine1');
+    parts.head = captureMartinsBone(cloned, 'ElyHead');
+    parts.leftUpLeg = captureMartinsBone(cloned, 'ElyLeftUpLeg');
+    parts.leftLeg = captureMartinsBone(cloned, 'ElyLeftLeg');
+    parts.leftFoot = captureMartinsBone(cloned, 'ElyLeftFoot');
+    parts.rightUpLeg = captureMartinsBone(cloned, 'ElyRightUpLeg');
+    parts.rightLeg = captureMartinsBone(cloned, 'ElyRightLeg');
+    parts.rightFoot = captureMartinsBone(cloned, 'ElyRightFoot');
+    parts.leftArm = captureMartinsBone(cloned, 'ElyLeftArm');
+    parts.leftForeArm = captureMartinsBone(cloned, 'ElyLeftForeArm');
+    parts.rightArm = captureMartinsBone(cloned, 'ElyRightArm');
+    parts.rightForeArm = captureMartinsBone(cloned, 'ElyRightForeArm');
+
+    // Olhos dourados ancestrais ligados ao osso da cabeça do Colosso
+    parts.eyeMats = [];
+    if (parts.head) {
+      for (const side of [-1, 1] as const) {
+        const eyeMat = new THREE.MeshStandardMaterial({
+          color: 0xfef08a,
+          emissive: 0xfbbf24,
+          emissiveIntensity: 2.4,
+          roughness: 0.2,
+          metalness: 0.1,
+        });
+        const eye = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.011, 0.018), eyeMat);
+        eye.position.set(side * 0.025, 0.022, 0.07);
+        eye.rotation.z = -side * 0.12;
+        parts.head.bone.add(eye);
+        parts.eyeMats.push(eyeMat);
+      }
+    }
+
+    // Placas de pedra móveis do corpo (fecham completamente em W — Fortaleza Viva)
+    const fortStoneMat = new THREE.MeshStandardMaterial({
+      color: 0x57534e,
+      roughness: 0.92,
+      metalness: 0.12,
+      flatShading: true,
+    });
+    const fortCrackMat = new THREE.MeshStandardMaterial({
+      color: 0xfde68a,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 1.35,
+      roughness: 0.25,
+      metalness: 0.15,
+    });
+    parts.colossusRuneCrackMat = fortCrackMat;
+    parts.fortressPlates = [];
+    const addFortressPlate = (
+      boneHandle: MartinsBoneHandle | undefined,
+      size: [number, number, number],
+      openPos: [number, number, number],
+      closedPos: [number, number, number],
+      openRot: [number, number, number],
+      closedRot: [number, number, number],
+    ) => {
+      if (!boneHandle) return;
+      const g = new THREE.Group();
+      const slab = new THREE.Mesh(new THREE.BoxGeometry(size[0], size[1], size[2]), fortStoneMat);
+      const seam = new THREE.Mesh(
+        new THREE.BoxGeometry(size[0] * 0.85, size[1] * 0.2, size[2] * 1.08),
+        fortCrackMat,
+      );
+      g.add(slab, seam);
+      g.position.set(openPos[0], openPos[1], openPos[2]);
+      g.rotation.set(openRot[0], openRot[1], openRot[2]);
+      boneHandle.bone.add(g);
+      parts.fortressPlates!.push({ mesh: g, openPos, closedPos, openRot, closedRot });
+    };
+    addFortressPlate(
+      parts.spine1,
+      [0.09, 0.13, 0.055],
+      [-0.105, 0.02, 0.055],
+      [-0.046, 0.02, 0.1],
+      [0, 0.42, 0.08],
+      [0, 0.04, 0],
+    );
+    addFortressPlate(
+      parts.spine1,
+      [0.09, 0.13, 0.055],
+      [0.105, 0.02, 0.055],
+      [0.046, 0.02, 0.1],
+      [0, -0.42, -0.08],
+      [0, -0.04, 0],
+    );
+    addFortressPlate(
+      parts.leftArm,
+      [0.08, 0.09, 0.09],
+      [0.04, 0.02, 0.02],
+      [0.02, 0.02, 0.055],
+      [0, 0, -0.2],
+      [0, 0, 0.06],
+    );
+    addFortressPlate(
+      parts.rightArm,
+      [0.08, 0.09, 0.09],
+      [-0.04, 0.02, 0.02],
+      [-0.02, 0.02, 0.055],
+      [0, 0, 0.2],
+      [0, 0, -0.06],
+    );
+    addFortressPlate(
+      parts.leftForeArm,
+      [0.08, 0.065, 0.085],
+      [0.06, 0.0, 0.03],
+      [0.06, 0.0, 0.068],
+      [0, 0.2, 0],
+      [0, 0, 0],
+    );
+    addFortressPlate(
+      parts.rightForeArm,
+      [0.08, 0.065, 0.085],
+      [-0.06, 0.0, 0.03],
+      [-0.06, 0.0, 0.068],
+      [0, -0.2, 0],
+      [0, 0, 0],
+    );
+
+    parts.loaded = true;
+    applyFrancisColossusCombatAnimation(parts, {
+      elapsed: 0,
+      walkPhase: 0,
+      runBlend: 0,
+      turnLean: 0,
+      attackProgress: null,
+      comboStep: 0,
+    });
+  };
+
+  if (colossoFrancisTemplateReady) {
+    attachTemplate(colossoFrancisTemplateReady);
+  } else {
+    void preloadColossoFrancisModel()
+      .then((tpl) => {
+        attachTemplate(tpl);
+      })
+      .catch((err) => {
+        console.error('Erro ao carregar Colosso Francis.glb:', err);
+      });
+  }
+
+  // Barra de vida & escudo do Colosso
+  const hpBarGroup = new THREE.Group();
+  hpBarGroup.position.set(0, 3.65, 0);
+  const bg = new THREE.Mesh(
+    new THREE.PlaneGeometry(2.05, 0.24),
+    new THREE.MeshBasicMaterial({
+      color: 0x090d16,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+    }),
+  );
+  const hpFillGeo = new THREE.PlaneGeometry(1.96, 0.14);
+  hpFillGeo.translate(0.98, 0, 0);
+  const hpFill = new THREE.Mesh(
+    hpFillGeo,
+    new THREE.MeshBasicMaterial({
+      color: 0xf59e0b,
+      side: THREE.DoubleSide,
+    }),
+  );
+  hpFill.position.set(-0.98, 0.02, 0.01);
+
+  const shieldFillGeo = new THREE.PlaneGeometry(1.96, 0.07);
+  shieldFillGeo.translate(0.98, 0, 0);
+  const shieldFill = new THREE.Mesh(
+    shieldFillGeo,
+    new THREE.MeshBasicMaterial({
+      color: 0xfef08a,
+      side: THREE.DoubleSide,
+    }),
+  );
+  shieldFill.position.set(-0.98, -0.07, 0.01);
+  shieldFill.visible = false;
+
+  hpBarGroup.add(bg, hpFill, shieldFill);
+  group.add(hpBarGroup);
+
+  return {
+    group,
+    bodyGroup,
+    parts,
+    auraRing,
+    fortressDome,
+    hpBarGroup,
+    hpFill,
+    shieldFill,
   };
 }
 
@@ -8654,6 +9862,360 @@ export function createBielSkillVfx(
   crater.rotation.x = -Math.PI / 2;
   crater.position.y = 0.09;
   group.add(ring, crater);
+  return group;
+}
+
+export function createFrancisSkillVfx(
+  kind:
+    | 'seismicCone'
+    | 'mountainShatter'
+    | 'tectonicCrash'
+    | 'colossusAwaken'
+    | 'colossusQuake'
+    | 'colossusFortress'
+    | 'graniteBurst'
+    | 'tectonicGroundCrack'
+    | 'returnPlatform'
+    | 'francisDanceNotes'
+    | 'francisStunOrbit'
+    | 'francisRootBind'
+    | 'francisSuppressChains'
+    | 'francisRebirthStones'
+    | 'colossusRoots'
+    | 'colossusChains'
+    | 'colossusDeathBlocks',
+  radius = 4.2,
+): THREE.Group {
+  const group = new THREE.Group();
+  if (kind === 'seismicCone') {
+    for (let i = 0; i < 3; i++) {
+      const rIn = radius * (0.28 + i * 0.22);
+      const rOut = rIn + radius * 0.18;
+      const arc = new THREE.Mesh(
+        new THREE.RingGeometry(rIn, rOut, 24, 1, -Math.PI * 0.28, Math.PI * 0.56),
+        new THREE.MeshBasicMaterial({
+          color: i === 0 ? 0xfbbf24 : i === 1 ? 0xf59e0b : 0xb45309,
+          transparent: true,
+          opacity: 0.9 - i * 0.14,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        }),
+      );
+      arc.rotation.x = -Math.PI / 2;
+      arc.rotation.z = -Math.PI / 2;
+      arc.position.y = 0.12 + i * 0.02;
+      group.add(arc);
+    }
+    // Rachaduras luminosas douradas no cone do Impacto Sísmico
+    for (let f = -2; f <= 2; f++) {
+      const angle = f * 0.22;
+      const crack = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.14, radius * 0.88),
+        new THREE.MeshBasicMaterial({
+          color: 0xfef08a,
+          transparent: true,
+          opacity: 0.88,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        }),
+      );
+      crack.rotation.x = -Math.PI / 2;
+      crack.rotation.z = -angle;
+      crack.position.set(Math.sin(angle) * radius * 0.48, 0.11, Math.cos(angle) * radius * 0.48);
+      group.add(crack);
+    }
+    for (let s = 0; s < 5; s++) {
+      const angle = ((s - 2) / 2.2) * 0.55;
+      const dist = radius * (0.35 + (s % 2) * 0.26);
+      const shard = new THREE.Mesh(
+        new THREE.ConeGeometry(0.24, 0.72, 5),
+        new THREE.MeshStandardMaterial({
+          color: 0x78716c,
+          emissive: 0xd97706,
+          emissiveIntensity: 0.55,
+          roughness: 0.85,
+          flatShading: true,
+        }),
+      );
+      shard.position.set(Math.sin(angle) * dist, 0.32, Math.cos(angle) * dist);
+      shard.rotation.set(0.25, angle, 0.18 * (s % 2 === 0 ? 1 : -1));
+      group.add(shard);
+    }
+    return group;
+  }
+
+  if (kind === 'tectonicGroundCrack') {
+    for (let i = 0; i < 3; i++) {
+      const fissure = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.16, 1.35),
+        new THREE.MeshBasicMaterial({
+          color: i === 1 ? 0xfbbf24 : 0x78350f,
+          transparent: true,
+          opacity: 0.86,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        }),
+      );
+      fissure.rotation.x = -Math.PI / 2;
+      fissure.rotation.z = (i - 1) * 0.35;
+      fissure.position.set((i - 1) * 0.26, 0.08, -0.35);
+      group.add(fissure);
+    }
+    for (let r = 0; r < 4; r++) {
+      const pebble = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(0.16, 0),
+        new THREE.MeshStandardMaterial({ color: 0x78716c, roughness: 0.9, flatShading: true }),
+      );
+      pebble.position.set((r - 1.5) * 0.34, 0.25 + (r % 2) * 0.18, -0.6 - r * 0.18);
+      group.add(pebble);
+    }
+    return group;
+  }
+
+  if (kind === 'returnPlatform') {
+    const slab = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.18, 1.38, 0.32, 7),
+      new THREE.MeshStandardMaterial({
+        color: 0x57534e,
+        emissive: 0xd97706,
+        emissiveIntensity: 0.4,
+        roughness: 0.9,
+        flatShading: true,
+      }),
+    );
+    slab.position.y = -0.14;
+    slab.name = 'returnStoneSlab';
+    group.add(slab);
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      const crack = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.14, 1.65),
+        new THREE.MeshBasicMaterial({
+          color: 0xfef08a,
+          transparent: true,
+          opacity: 0.92,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        }),
+      );
+      crack.rotation.x = -Math.PI / 2;
+      crack.rotation.z = a;
+      crack.position.set(Math.cos(a) * 0.72, 0.07, Math.sin(a) * 0.72);
+      group.add(crack);
+    }
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(1.15, 1.55, 24),
+      new THREE.MeshBasicMaterial({
+        color: 0xfbbf24,
+        transparent: true,
+        opacity: 0.85,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.09;
+    group.add(ring);
+    return group;
+  }
+
+  if (kind === 'francisDanceNotes') {
+    for (let i = 0; i < 5; i++) {
+      const a = (i / 5) * Math.PI * 2;
+      const spark = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.14, 0),
+        new THREE.MeshBasicMaterial({
+          color: i % 2 === 0 ? 0xfbbf24 : 0xfef08a,
+          transparent: true,
+          opacity: 0.85,
+        }),
+      );
+      spark.position.set(Math.cos(a) * 1.1, 1.35 + (i % 3) * 0.35, Math.sin(a) * 1.1);
+      group.add(spark);
+    }
+    return group;
+  }
+
+  if (kind === 'francisStunOrbit') {
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      const star = new THREE.Mesh(
+        i % 2 === 0 ? new THREE.OctahedronGeometry(0.13, 0) : new THREE.DodecahedronGeometry(0.11, 0),
+        new THREE.MeshStandardMaterial({
+          color: i % 2 === 0 ? 0xfef08a : 0x78716c,
+          emissive: i % 2 === 0 ? 0xfbbf24 : 0x000000,
+          emissiveIntensity: i % 2 === 0 ? 1.8 : 0,
+          roughness: 0.6,
+          flatShading: true,
+        }),
+      );
+      star.position.set(Math.cos(a) * 0.65, 2.15, Math.sin(a) * 0.65);
+      group.add(star);
+    }
+    return group;
+  }
+
+  if (kind === 'francisRootBind' || kind === 'colossusRoots') {
+    const scale = kind === 'colossusRoots' ? 1.65 : 1.0;
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      const rock = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(0.24 * scale, 0),
+        new THREE.MeshStandardMaterial({
+          color: 0x57534e,
+          roughness: 0.92,
+          flatShading: true,
+        }),
+      );
+      rock.position.set(Math.cos(a) * 0.42 * scale, 0.2 * scale, Math.sin(a) * 0.42 * scale);
+      const root = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.05 * scale, 0.09 * scale, 0.68 * scale, 6),
+        new THREE.MeshStandardMaterial({ color: 0x3f6212, roughness: 0.85 }),
+      );
+      root.position.set(Math.cos(a + 0.3) * 0.45 * scale, 0.3 * scale, Math.sin(a + 0.3) * 0.45 * scale);
+      root.rotation.z = -Math.cos(a + 0.3) * 0.55;
+      root.rotation.x = Math.sin(a + 0.3) * 0.55;
+      group.add(rock, root);
+    }
+    return group;
+  }
+
+  if (kind === 'francisSuppressChains' || kind === 'colossusChains') {
+    const sc = kind === 'colossusChains' ? 1.68 : 1.0;
+    for (let i = 0; i < 3; i++) {
+      const chain = new THREE.Mesh(
+        new THREE.TorusGeometry((0.58 + (i === 1 ? 0.14 : 0)) * sc, 0.055 * sc, 8, 20),
+        new THREE.MeshStandardMaterial({
+          color: 0xc084fc,
+          emissive: 0x9333ea,
+          emissiveIntensity: 1.5,
+          metalness: 0.7,
+          roughness: 0.25,
+        }),
+      );
+      chain.position.y = (0.45 + i * 0.48) * sc;
+      chain.rotation.set(Math.PI / 2 + (i - 1) * 0.22, i * 0.4, 0);
+      group.add(chain);
+    }
+    return group;
+  }
+
+  if (kind === 'francisRebirthStones') {
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2;
+      const stone = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(0.18, 0),
+        new THREE.MeshStandardMaterial({
+          color: 0x78716c,
+          emissive: 0xf59e0b,
+          emissiveIntensity: 0.85,
+          roughness: 0.8,
+          flatShading: true,
+        }),
+      );
+      stone.position.set(Math.cos(a) * 1.15, 0.35 + (i % 4) * 0.35, Math.sin(a) * 1.15);
+      stone.name = `rebirthStone_${i}`;
+      group.add(stone);
+    }
+    return group;
+  }
+
+  if (kind === 'colossusDeathBlocks') {
+    for (let i = 0; i < 9; i++) {
+      const a = (i / 9) * Math.PI * 2;
+      const block = new THREE.Mesh(
+        new THREE.BoxGeometry(0.55, 0.42, 0.48),
+        new THREE.MeshStandardMaterial({
+          color: 0x57534e,
+          roughness: 0.94,
+          flatShading: true,
+        }),
+      );
+      block.position.set(Math.cos(a) * 0.95, 0.24, Math.sin(a) * 0.95);
+      block.rotation.set(a * 0.3, a, i * 0.4);
+      group.add(block);
+    }
+    return group;
+  }
+
+  if (kind === 'mountainShatter' || kind === 'tectonicCrash' || kind === 'graniteBurst') {
+    const colorMain = kind === 'graniteBurst' ? 0xfef08a : kind === 'tectonicCrash' ? 0xea580c : 0xfbbf24;
+    const wave = new THREE.Mesh(
+      new THREE.RingGeometry(radius * 0.35, radius * 0.92, 26),
+      new THREE.MeshBasicMaterial({
+        color: colorMain,
+        transparent: true,
+        opacity: 0.88,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    wave.rotation.x = -Math.PI / 2;
+    wave.position.y = 0.14;
+    group.add(wave);
+
+    const shardCount = kind === 'graniteBurst' ? 6 : 8;
+    for (let i = 0; i < shardCount; i++) {
+      const a = (i / shardCount) * Math.PI * 2;
+      const shard = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(0.24, 0),
+        new THREE.MeshStandardMaterial({
+          color: 0x78716c,
+          emissive: colorMain,
+          emissiveIntensity: 0.5,
+          roughness: 0.85,
+          flatShading: true,
+        }),
+      );
+      shard.position.set(Math.cos(a) * radius * 0.55, 0.45, Math.sin(a) * radius * 0.55);
+      group.add(shard);
+    }
+    return group;
+  }
+
+  if (kind === 'colossusFortress') {
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(radius * 0.65, radius * 0.95, 6),
+      new THREE.MeshBasicMaterial({
+        color: 0xfbbf24,
+        transparent: true,
+        opacity: 0.9,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.15;
+    group.add(ring);
+    return group;
+  }
+
+  // colossusAwaken or colossusQuake
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(radius * 0.3, radius, 28),
+    new THREE.MeshBasicMaterial({
+      color: 0xf59e0b,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.14;
+  const inner = new THREE.Mesh(
+    new THREE.CircleGeometry(radius * 0.55, 20),
+    new THREE.MeshBasicMaterial({
+      color: 0x78350f,
+      transparent: true,
+      opacity: 0.48,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
+  inner.rotation.x = -Math.PI / 2;
+  inner.position.y = 0.1;
+  group.add(ring, inner);
   return group;
 }
 

@@ -30,6 +30,7 @@ import type {
   EnemyProjectile,
   EnemyState,
   EnemyTelegraph,
+  FrancisColossusState,
   GameEvent,
   GameMode,
   GameSavePayload,
@@ -43,6 +44,12 @@ import type {
   UpgradeKind,
   ZoneId,
 } from './types.ts';
+
+export const FRANCIS_PASSIVE_HP_BONUS = 50;
+export const FRANCIS_PASSIVE_ARMOR = 0.4;
+export const FRANCIS_MAX_GRANITE_STACKS = 5;
+export const FRANCIS_COLOSSUS_DURATION = 12.0;
+export const FRANCIS_EXHAUSTION_DURATION = 6.0;
 import {
   FOREST_ZONE_BOUNDS,
   getZoneFromCoords,
@@ -272,17 +279,28 @@ export class RustMirroredGameWorld {
     inSewer?: boolean;
     lifestealFlat?: number;
   }> = [];
+  private francisTectonicDash: {
+    timer: number;
+    vx: number;
+    vz: number;
+    yaw: number;
+    hitIds: number[];
+    dmg: number;
+  } | null = null;
+  private francisColossusDashHitIds: number[] = [];
   private rngState = 0x5eedb1e1;
 
   constructor(character: CharacterId = 'biel', skipDefaultSpawns = false) {
     const profile = CHARACTERS[character];
+    const initialMaxHp =
+      profile.baseHp + (character === 'francis' ? FRANCIS_PASSIVE_HP_BONUS : 0);
     this.biel = {
       character,
       x: -10.0,
       z: 10.0,
       yaw: 0,
-      hp: profile.baseHp,
-      maxHp: profile.baseHp,
+      hp: initialMaxHp,
+      maxHp: initialMaxHp,
       speed: profile.baseSpeed,
       damage: profile.baseDamage,
       fireRate: profile.baseFireRate,
@@ -316,6 +334,11 @@ export class RustMirroredGameWorld {
       comboResetTimer: 0,
       inSewer: false,
       activeBuffs: [],
+      francisGraniteStacks: 0,
+      francisMountainSkinTimer: 0,
+      francisMountainShield: 0,
+      francisExhaustionTimer: 0,
+      francisColossus: null,
     };
 
     this.initChests();
@@ -460,6 +483,10 @@ export class RustMirroredGameWorld {
   }
 
   public teleportToZone(zone: ZoneId): { fromX: number; fromZ: number; toX: number; toZ: number } {
+    if (this.biel.francisColossus?.active) {
+      this.recallFrancisColossus(false, true);
+    }
+    this.francisTectonicDash = null;
     const fromX = this.biel.x;
     const fromZ = this.biel.z;
     let toX = 0;
@@ -494,6 +521,10 @@ export class RustMirroredGameWorld {
   }
 
   public enterSewer(): { x: number; z: number; yaw: number } {
+    if (this.biel.francisColossus?.active) {
+      this.recallFrancisColossus(false, true);
+    }
+    this.francisTectonicDash = null;
     if (!this.biel.inSewer) {
       this.preSewerPos = { x: this.biel.x, z: this.biel.z };
     }
@@ -508,6 +539,10 @@ export class RustMirroredGameWorld {
   }
 
   public exitSewer(): { x: number; z: number; yaw: number } {
+    if (this.biel.francisColossus?.active) {
+      this.recallFrancisColossus(false, true);
+    }
+    this.francisTectonicDash = null;
     this.biel.inSewer = false;
     const [cx, cz] = resolveCityCollisions(
       this.preSewerPos.x,
@@ -528,12 +563,18 @@ export class RustMirroredGameWorld {
 
   public healDevFull(): void {
     this.biel.hp = this.biel.maxHp;
+    if (this.biel.francisColossus?.active) {
+      this.biel.francisColossus.hp = this.biel.francisColossus.maxHp;
+    }
   }
 
   public toggleDevInvincible(): boolean {
     this.devInvincible = !this.devInvincible;
     if (this.devInvincible) {
       this.biel.hp = this.biel.maxHp;
+      if (this.biel.francisColossus?.active) {
+        this.biel.francisColossus.hp = this.biel.francisColossus.maxHp;
+      }
     }
     return this.devInvincible;
   }
@@ -555,6 +596,12 @@ export class RustMirroredGameWorld {
     const profile = CHARACTERS[character];
     if (!profile) return false;
 
+    if (this.biel.francisColossus?.active) {
+      this.recallFrancisColossus(false, true);
+    }
+    this.francisTectonicDash = null;
+    this.francisColossusDashHitIds = [];
+
     const prevMaxHp = Math.max(1, this.biel.maxHp);
     const upgrades = this.biel.upgrades;
     let bonusDamage = 0;
@@ -562,7 +609,10 @@ export class RustMirroredGameWorld {
       bonusDamage += 5 + Math.floor(lvl * 0.8);
     }
 
-    const newMaxHp = profile.baseHp + upgrades.vitalidade * 20;
+    const newMaxHp =
+      profile.baseHp +
+      upgrades.vitalidade * 20 +
+      (character === 'francis' ? FRANCIS_PASSIVE_HP_BONUS : 0);
     const newSpeed = profile.baseSpeed + upgrades.agilidade * 0.45;
     const newDamage = profile.baseDamage + bonusDamage;
     const newFireRate = profile.baseFireRate + upgrades.cadencia * 0.25;
@@ -584,6 +634,11 @@ export class RustMirroredGameWorld {
     this.biel.castAnimTimer = 0;
     this.biel.comboStep = 0;
     this.biel.comboResetTimer = 0;
+    this.biel.francisGraniteStacks = 0;
+    this.biel.francisMountainSkinTimer = 0;
+    this.biel.francisMountainShield = 0;
+    this.biel.francisExhaustionTimer = 0;
+    this.biel.francisColossus = null;
     this.orbs = [];
     this.bielPortals = [];
     this.bielAxiomZones = [];
@@ -625,6 +680,21 @@ export class RustMirroredGameWorld {
       this.biel.equippedSkills,
       unlockedSkills,
     );
+    const col = this.biel.francisColossus;
+    const fullMaxHp =
+      col?.active && col.transferredMaxHp
+        ? Math.max(10, Math.round(this.biel.maxHp + col.transferredMaxHp))
+        : Math.max(10, Math.round(this.biel.maxHp));
+    const savedHp =
+      col?.active && col.transferredMaxHp
+        ? Math.max(
+            1,
+            Math.min(
+              fullMaxHp,
+              Math.round((this.biel.hp / Math.max(1, this.biel.maxHp)) * fullMaxHp),
+            ),
+          )
+        : Math.max(1, Math.round(this.biel.hp));
     return {
       slotId,
       slotName: slotName.trim().slice(0, 40) || CHARACTERS[this.biel.character].name,
@@ -633,8 +703,8 @@ export class RustMirroredGameWorld {
       x: Number(this.biel.x.toFixed(3)),
       z: Number(this.biel.z.toFixed(3)),
       yaw: Number(this.biel.yaw.toFixed(4)),
-      hp: Math.max(1, Math.round(this.biel.hp)),
-      maxHp: Math.max(10, Math.round(this.biel.maxHp)),
+      hp: savedHp,
+      maxHp: fullMaxHp,
       speed: Number(this.biel.speed.toFixed(2)),
       damage: Number(this.biel.damage.toFixed(2)),
       fireRate: Number(this.biel.fireRate.toFixed(2)),
@@ -660,8 +730,12 @@ export class RustMirroredGameWorld {
   public static fromSaveSnapshot(save: GameSavePayload): RustMirroredGameWorld {
     const world = new RustMirroredGameWorld(save.character);
     const maxCarry = Math.max(1, Math.round(save.maxCarry));
-    const maxHp = Math.max(10, Number(save.maxHp));
     const cleanUpgrades = sanitizeUpgrades(save.upgrades);
+    const minExpectedMaxHp =
+      CHARACTERS[save.character].baseHp +
+      cleanUpgrades.vitalidade * 20 +
+      (save.character === 'francis' ? FRANCIS_PASSIVE_HP_BONUS : 0);
+    const maxHp = Math.max(minExpectedMaxHp, Number(save.maxHp));
     const unlockedSkills = sanitizeUnlockedSkills(save.unlockedSkills);
     const equippedSkills = sanitizeEquippedSkills(
       save.equippedSkills,
@@ -703,6 +777,12 @@ export class RustMirroredGameWorld {
     world.biel.comboStep = 0;
     world.biel.comboResetTimer = 0;
     world.biel.activeBuffs = [];
+    world.biel.francisGraniteStacks = 0;
+    world.biel.francisMountainSkinTimer = 0;
+    world.biel.francisMountainShield = 0;
+    world.biel.francisExhaustionTimer = 0;
+    world.biel.francisColossus = null;
+    world.francisTectonicDash = null;
     world.biel.returnPoint = save.returnPoint === 'cidade' ? 'cidade' : 'clareira';
     world.zone1BossDefeated = Boolean(save.zone1BossDefeated);
     world.zone2BossDefeated = Boolean(save.zone2BossDefeated);
@@ -774,11 +854,24 @@ export class RustMirroredGameWorld {
 
   private getEffectiveSpeed(): number {
     const u = this.biel.upgrades;
-    return (
+    const base =
       this.biel.speed *
       (1 + Math.min(0.25, u.aceleracao * 0.02)) *
-      (this.hasBuff('taverna') ? 1.12 : 1.0)
-    );
+      (this.hasBuff('taverna') ? 1.12 : 1.0);
+    // Pele da Montanha (W): impede redução de velocidade por lentidão abaixo de 85%
+    if (this.biel.character === 'francis' && (this.biel.francisMountainSkinTimer ?? 0) > 0) {
+      return Math.max(base, base * 0.85);
+    }
+    return base;
+  }
+
+  private getColossusEffectiveSpeed(): number {
+    const base = Math.max(5.2, this.getEffectiveSpeed() * 0.94);
+    const col = this.biel.francisColossus;
+    if (col?.active && (col.fortalezaTimer ?? 0) > 0) {
+      return base * 0.7;
+    }
+    return base;
   }
 
   private getEffectiveCdrScale(): number {
@@ -825,6 +918,15 @@ export class RustMirroredGameWorld {
   public getBielSkillMaxCooldowns(): BielSkillCooldowns {
     const cdrScale = this.getEffectiveCdrScale();
     const char = this.biel.character;
+    const colActive = char === 'francis' && Boolean(this.biel.francisColossus?.active);
+    if (colActive) {
+      return {
+        bolaDeFogo: Number((4.0 * cdrScale).toFixed(1)),
+        estacaDeGelo: Number((6.5 * cdrScale).toFixed(1)),
+        laminaDeAgua: Number((5.5 * cdrScale).toFixed(1)),
+        chuvaDePedras: Number((getHeroSkillMeta(char, 'chuvaDePedras').cooldown * cdrScale).toFixed(1)),
+      };
+    }
     return {
       bolaDeFogo: Number((getHeroSkillMeta(char, 'bolaDeFogo').cooldown * cdrScale).toFixed(1)),
       estacaDeGelo: Number((getHeroSkillMeta(char, 'estacaDeGelo').cooldown * cdrScale).toFixed(1)),
@@ -883,6 +985,7 @@ export class RustMirroredGameWorld {
   }
 
   public performDash(dirX = 0, dirZ = 0): boolean {
+    if (this.biel.francisColossus?.active || this.francisTectonicDash) return false;
     if ((this.biel.dashCooldown ?? 0) > 0) return false;
     const u = this.biel.upgrades;
     const len = Math.hypot(dirX, dirZ);
@@ -921,12 +1024,65 @@ export class RustMirroredGameWorld {
     const nx = dirX / len;
     const nz = dirZ / len;
     const yaw = Math.atan2(nx, nz);
+
+    // Controle remoto do Colosso: ataque básico desferido pelo Colosso de Francis
+    const col = this.biel.francisColossus;
+    if (this.biel.character === 'francis' && col?.active) {
+      col.yaw = yaw;
+      this.biel.attackCooldown = Math.max(0.45, 1 / Math.max(0.65, this.getEffectiveFireRate()));
+      const nextColStep = (((col.comboStep ?? 0) % 2) + 1) as 1 | 2;
+      col.comboStep = nextColStep;
+      col.castAnimTimer = 0.28;
+      col.castSkillKind = null;
+      col.castAnimDuration = 0.28;
+
+      const reach = 4.05 * (1 + u.alcance * 0.08) * (1 + u.areaDeEfeito * 0.08);
+      const colDmg =
+        (this.getEffectiveBaseDamage() * 1.32 + col.maxHp * 0.04) *
+        (nextColStep === 2 ? 1.18 : 1.0);
+      const minDot = Math.max(-0.35, 0.0 - u.areaDeEfeito * 0.05);
+      for (const enemy of this.enemies) {
+        if (enemy.hp <= 0 || Boolean(enemy.inSewer) !== Boolean(col.inSewer)) continue;
+        const dx = enemy.x - col.x;
+        const dz = enemy.z - col.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist <= reach + enemy.radius) {
+          const dot = dist > 0.01 ? (dx / dist) * nx + (dz / dist) * nz : 1.0;
+          if (dot >= minDot) {
+            const dealt = this.computeHitDamage(enemy, colDmg);
+            enemy.hp -= dealt;
+            enemy.hitFlash = 1.0;
+            this.applyEnemyDot(enemy);
+            if (!(this.devTestMode && this.devEnemiesPassive)) {
+              const kb = enemy.isBoss ? 0.55 : 1.85;
+              enemy.x += nx * kb;
+              enemy.z += nz * kb;
+            }
+            this.events.push({ type: 'EnemyHit', x: enemy.x, z: enemy.z, inSewer: enemy.inSewer });
+          }
+        }
+      }
+      this.events.push({
+        type: 'FrancisColossusPunch',
+        x: col.x,
+        z: col.z,
+        yaw,
+        comboStep: nextColStep,
+        isQuake: false,
+        radius: reach,
+        inSewer: col.inSewer,
+      });
+      return true;
+    }
+
     this.biel.yaw = yaw;
     this.biel.attackCooldown = 1 / this.getEffectiveFireRate();
     this.biel.castAnimTimer = 0.22;
 
     const profile = CHARACTERS[this.biel.character];
-    const baseDmg = this.getEffectiveBaseDamage();
+    const isFrancis = this.biel.character === 'francis';
+    const francisMaxHpBonus = isFrancis ? this.biel.maxHp * 0.045 : 0;
+    const baseDmg = this.getEffectiveBaseDamage() + francisMaxHpBonus;
     const multiScore = u.multidisparo * 0.14;
     const extraCount =
       Math.floor(multiScore) + (this.nextRand() < (multiScore % 1) ? 1 : 0);
@@ -1068,6 +1224,37 @@ export class RustMirroredGameWorld {
       if (doubleStrike) {
         hits += runMeleePass(0.6);
       }
+      // Passiva de Francis (Coração de Granito): 5 fragmentos fortalecem próximo ataque e curam
+      if (
+        isFrancis &&
+        hits > 0 &&
+        (this.biel.francisGraniteStacks ?? 0) >= FRANCIS_MAX_GRANITE_STACKS
+      ) {
+        this.biel.francisGraniteStacks = 0;
+        const burstX = this.biel.x + nx * 1.45;
+        const burstZ = this.biel.z + nz * 1.45;
+        const burstDmg = baseDmg * 0.55 + this.biel.maxHp * 0.08;
+        const burstRadius = 3.4 * (1 + u.areaDeEfeito * 0.1);
+        for (const enemy of this.enemies) {
+          if (enemy.hp <= 0 || Boolean(enemy.inSewer) !== Boolean(this.biel.inSewer)) continue;
+          const dist = Math.hypot(enemy.x - burstX, enemy.z - burstZ);
+          if (dist <= burstRadius + enemy.radius) {
+            const dealt = this.computeHitDamage(enemy, burstDmg);
+            enemy.hp -= dealt;
+            enemy.hitFlash = 1.0;
+            this.applyLifesteal(dealt);
+          }
+        }
+        const healAmt = Math.max(8, Math.round(this.biel.maxHp * 0.07));
+        this.biel.hp = Math.min(this.biel.maxHp, this.biel.hp + healAmt);
+        this.events.push({
+          type: 'FrancisGraniteBurst',
+          x: burstX,
+          z: burstZ,
+          heal: healAmt,
+          inSewer: this.biel.inSewer,
+        });
+      }
       // Multidisparo para corpo a corpo dispara ondas curtas de corte/choque no arco frontal
       for (let i = 0; i < extraCount; i++) {
         const offsetIdx = i - (extraCount - 1) / 2;
@@ -1115,6 +1302,10 @@ export class RustMirroredGameWorld {
 
   public useReturnSkill(): boolean {
     if (this.biel.returnCooldown > 0) return false;
+    if (this.biel.francisColossus?.active) {
+      this.recallFrancisColossus(false, true);
+    }
+    this.francisTectonicDash = null;
     const fromX = this.biel.x;
     const fromZ = this.biel.z;
     const toX =
@@ -1340,6 +1531,16 @@ export class RustMirroredGameWorld {
   }
 
   public getBielSkillRecastState(): BielSkillRecastState {
+    if (this.biel.character === 'francis') {
+      const col = this.biel.francisColossus;
+      return {
+        seedActive: false,
+        portalAwaitingB: false,
+        temporalActive: false,
+        francisColossusActive: Boolean(col?.active),
+        francisColossusRemaining: col?.active ? Number(Math.max(0, col.timer).toFixed(1)) : undefined,
+      };
+    }
     if (this.biel.character !== 'biel') {
       return { seedActive: false, portalAwaitingB: false, temporalActive: false };
     }
@@ -1365,6 +1566,100 @@ export class RustMirroredGameWorld {
       temporalActive: temporalRemaining > 0,
       temporalRemaining: temporalRemaining > 0 ? Number(temporalRemaining.toFixed(1)) : undefined,
     };
+  }
+
+  private triggerFrancisMountainShatter(): void {
+    if (this.biel.character !== 'francis') return;
+    const u = this.biel.upgrades;
+    const areaMult = (1 + u.areaDeEfeito * 0.12) * 1.15;
+    const radius = 4.2 * areaMult;
+    const dmg = (this.getEffectiveBaseDamage() * 1.12 + this.biel.maxHp * 0.05) * 0.85;
+    for (const enemy of this.enemies) {
+      if (enemy.hp <= 0 || Boolean(enemy.inSewer) !== Boolean(this.biel.inSewer)) continue;
+      if (Math.hypot(enemy.x - this.biel.x, enemy.z - this.biel.z) <= radius + enemy.radius) {
+        const dealt = this.computeHitDamage(enemy, dmg);
+        enemy.hp -= dealt;
+        enemy.hitFlash = 1.0;
+        this.applyLifesteal(dealt);
+        this.events.push({ type: 'EnemyHit', x: enemy.x, z: enemy.z, inSewer: enemy.inSewer });
+      }
+    }
+    this.events.push({
+      type: 'FrancisMountainSkinShatter',
+      x: this.biel.x,
+      z: this.biel.z,
+      radius,
+      inSewer: this.biel.inSewer,
+    });
+  }
+
+  private triggerColossusQuake(cx: number, cz: number, radius: number, dmg: number, inSewer = false): void {
+    for (const enemy of this.enemies) {
+      if (enemy.hp <= 0 || Boolean(enemy.inSewer) !== Boolean(inSewer)) continue;
+      const dist = Math.hypot(enemy.x - cx, enemy.z - cz);
+      if (dist <= radius + enemy.radius) {
+        const dealt = this.computeHitDamage(enemy, dmg);
+        enemy.hp -= dealt;
+        enemy.hitFlash = 1.0;
+        enemy.slowTimer = Math.max(enemy.slowTimer ?? 0, 1.5);
+        this.events.push({ type: 'EnemyHit', x: enemy.x, z: enemy.z, inSewer: enemy.inSewer });
+      }
+    }
+    this.events.push({
+      type: 'FrancisColossusQuake',
+      x: cx,
+      z: cz,
+      radius,
+      inSewer,
+    });
+  }
+
+  private recallFrancisColossus(colossusDestroyed: boolean, silent = false): void {
+    const col = this.biel.francisColossus;
+    if (!col || !col.active) return;
+
+    const baseProfileHp = CHARACTERS.francis.baseHp;
+    const restoredMaxHp =
+      baseProfileHp +
+      FRANCIS_PASSIVE_HP_BONUS +
+      this.biel.upgrades.vitalidade * 20;
+    const anchoredRatio = Math.max(
+      0.05,
+      Math.min(1, this.biel.hp / Math.max(1, this.biel.maxHp)),
+    );
+    this.biel.maxHp = restoredMaxHp;
+    this.biel.hp = this.devTestMode && this.devInvincible
+      ? restoredMaxHp
+      : Math.max(1, Math.min(restoredMaxHp, Math.round(restoredMaxHp * anchoredRatio)));
+
+    if (colossusDestroyed) {
+      this.biel.francisExhaustionTimer = FRANCIS_EXHAUSTION_DURATION;
+    }
+
+    if (!this.biel.bielSkillCooldowns) {
+      this.biel.bielSkillCooldowns = createInitialBielSkillCooldowns();
+    }
+    const cdrScale = this.getEffectiveCdrScale();
+    this.biel.bielSkillCooldowns.chuvaDePedras = Number(
+      (getHeroSkillMeta('francis', 'chuvaDePedras').cooldown * cdrScale).toFixed(1),
+    );
+
+    const fromX = col.x;
+    const fromZ = col.z;
+    this.biel.francisColossus = null;
+    this.francisColossusDashHitIds = [];
+
+    if (!silent) {
+      this.events.push({
+        type: 'FrancisColossusReturn',
+        fromX,
+        fromZ,
+        toX: this.biel.x,
+        toZ: this.biel.z,
+        exhausted: colossusDestroyed,
+        inSewer: this.biel.inSewer,
+      });
+    }
   }
 
   private germinateBielSeed(
@@ -1837,6 +2132,353 @@ export class RustMirroredGameWorld {
         targetZ: cz,
         yaw,
         radius,
+        duration,
+        inSewer: this.biel.inSewer,
+      });
+      return true;
+    }
+
+    if (char === 'francis') {
+      const col = this.biel.francisColossus;
+      const cdrScale = this.getEffectiveCdrScale();
+
+      // Controle remoto ativo do Colosso: Q/W/E usam habilidades do Colosso, R recolhe imediatamente
+      if (col?.active) {
+        if (skill === 'chuvaDePedras') {
+          this.recallFrancisColossus(false);
+          this.events.push({
+            type: 'BielSkillCast',
+            skill,
+            character: char,
+            variant: 'recast',
+            x: this.biel.x,
+            z: this.biel.z,
+            targetX: this.biel.x,
+            targetZ: this.biel.z,
+            yaw: this.biel.yaw,
+            inSewer: this.biel.inSewer,
+          });
+          return true;
+        }
+        if (!col.skillCooldowns) {
+          col.skillCooldowns = { bolaDeFogo: 0, estacaDeGelo: 0, laminaDeAgua: 0 };
+        }
+        if ((col.skillCooldowns[skill] ?? 0) > 0) return false;
+
+        col.yaw = yaw;
+        const colDmg = dmg * 1.15 + col.maxHp * 0.05;
+
+        if (skill === 'bolaDeFogo') {
+          // Q do Colosso — Punho da Ruína
+          col.skillCooldowns.bolaDeFogo = Number((4.0 * cdrScale).toFixed(1));
+          col.castAnimTimer = 0.52;
+          col.castSkillKind = 'bolaDeFogo';
+          col.castAnimDuration = 0.52;
+          const slamX = col.x + nx * 2.2;
+          const slamZ = col.z + nz * 2.2;
+          const outerRadius = 4.9 * areaMult;
+          const innerRadius = 2.35 * areaMult;
+          for (const enemy of this.enemies) {
+            if (enemy.hp <= 0 || Boolean(enemy.inSewer) !== Boolean(col.inSewer)) continue;
+            const d = Math.hypot(enemy.x - slamX, enemy.z - slamZ);
+            if (d <= outerRadius + enemy.radius) {
+              const isCenter = d <= innerRadius + enemy.radius * 0.4;
+              const dealt = this.computeHitDamage(enemy, colDmg * (isCenter ? 1.65 : 1.15));
+              enemy.hp -= dealt;
+              enemy.hitFlash = 1.0;
+              enemy.slowTimer = Math.max(enemy.slowTimer ?? 0, 1.6 * durMult);
+              if (!(this.devTestMode && this.devEnemiesPassive)) {
+                const kb = enemy.isBoss ? 0.65 : 2.25;
+                const kLen = Math.max(0.01, Math.hypot(enemy.x - col.x, enemy.z - col.z));
+                enemy.x += ((enemy.x - col.x) / kLen) * kb;
+                enemy.z += ((enemy.z - col.z) / kLen) * kb;
+              }
+              this.events.push({ type: 'EnemyHit', x: enemy.x, z: enemy.z, inSewer: enemy.inSewer });
+            }
+          }
+          this.events.push({
+            type: 'FrancisColossusPunch',
+            x: slamX,
+            z: slamZ,
+            yaw,
+            isQuake: true,
+            radius: outerRadius,
+            inSewer: col.inSewer,
+          });
+          this.events.push({
+            type: 'BielSkillCast',
+            skill,
+            character: char,
+            x: col.x,
+            z: col.z,
+            targetX: slamX,
+            targetZ: slamZ,
+            yaw,
+            radius: outerRadius,
+            inSewer: col.inSewer,
+          });
+          return true;
+        }
+
+        if (skill === 'estacaDeGelo') {
+          // W do Colosso — Fortaleza Viva
+          col.skillCooldowns.estacaDeGelo = Number((6.5 * cdrScale).toFixed(1));
+          col.castAnimTimer = 0.44;
+          col.castSkillKind = 'estacaDeGelo';
+          col.castAnimDuration = 0.44;
+          const shieldAmt = Math.round(col.maxHp * 0.24 + u.escudo * 16);
+          col.maxShield = shieldAmt;
+          col.shield = shieldAmt;
+          col.fortalezaTimer = 4.0 * durMult;
+          this.events.push({
+            type: 'FrancisColossusFortress',
+            x: col.x,
+            z: col.z,
+            radius: 3.2,
+            inSewer: col.inSewer,
+          });
+          this.events.push({
+            type: 'BielSkillCast',
+            skill,
+            character: char,
+            x: col.x,
+            z: col.z,
+            targetX: col.x,
+            targetZ: col.z,
+            yaw,
+            radius: 3.2,
+            duration: col.fortalezaTimer,
+            inSewer: col.inSewer,
+          });
+          return true;
+        }
+
+        // E do Colosso — Passos da Montanha
+        col.skillCooldowns.laminaDeAgua = Number((5.5 * cdrScale).toFixed(1));
+        col.castAnimTimer = 0.44;
+        col.castSkillKind = 'laminaDeAgua';
+        col.castAnimDuration = 0.44;
+        col.dashTimer = 0.42;
+        col.dashVx = nx * 16.5;
+        col.dashVz = nz * 16.5;
+        this.francisColossusDashHitIds = [];
+        this.events.push({
+          type: 'FrancisColossusDash',
+          x: col.x,
+          z: col.z,
+          yaw,
+          inSewer: col.inSewer,
+        });
+        this.events.push({
+          type: 'BielSkillCast',
+          skill,
+          character: char,
+          x: col.x,
+          z: col.z,
+          targetX: col.x + nx * 6.5,
+          targetZ: col.z + nz * 6.5,
+          yaw,
+          inSewer: col.inSewer,
+        });
+        return true;
+      }
+
+      if ((this.biel.bielSkillCooldowns[skill] ?? 0) > 0) return false;
+      this.biel.yaw = yaw;
+      this.biel.bielSkillCooldowns[skill] = this.getBielSkillMaxCooldowns()[skill];
+
+      if (skill === 'bolaDeFogo') {
+        // Q — Impacto Sísmico
+        this.biel.castAnimTimer = 0.5;
+        const reach = 5.8 * areaMult;
+        const cosHalfAngle = Math.cos((48 * Math.PI) / 180);
+        let hitCount = 0;
+        let hitBoss = false;
+        for (const enemy of this.enemies) {
+          if (enemy.hp <= 0 || Boolean(enemy.inSewer) !== Boolean(this.biel.inSewer)) continue;
+          const dx = enemy.x - this.biel.x;
+          const dz = enemy.z - this.biel.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist <= reach + enemy.radius) {
+            const dot = dist > 0.01 ? (dx / dist) * nx + (dz / dist) * nz : 1.0;
+            if (dot >= cosHalfAngle || dist <= 1.65 + enemy.radius * 0.4) {
+              const isCenter = dist <= 2.75 + enemy.radius * 0.35 || dot >= 0.94;
+              const dealt = this.computeHitDamage(
+                enemy,
+                (dmg * 1.15 + this.biel.maxHp * 0.04) * (isCenter ? 1.75 : 1.2),
+              );
+              enemy.hp -= dealt;
+              enemy.hitFlash = 1.0;
+              enemy.slowTimer = Math.max(enemy.slowTimer ?? 0, 1.8 * durMult);
+              this.applyLifesteal(dealt);
+              this.applyEnemyDot(enemy);
+              hitCount += 1;
+              if (enemy.isBoss) hitBoss = true;
+              this.events.push({ type: 'EnemyHit', x: enemy.x, z: enemy.z, inSewer: enemy.inSewer });
+            }
+          }
+        }
+        if (hitCount > 0) {
+          const gain = hitBoss ? 3 : 2;
+          this.biel.francisGraniteStacks = Math.min(
+            FRANCIS_MAX_GRANITE_STACKS,
+            (this.biel.francisGraniteStacks ?? 0) + gain,
+          );
+        }
+        this.events.push({
+          type: 'FrancisSeismicSlam',
+          x: this.biel.x,
+          z: this.biel.z,
+          yaw,
+          reach,
+          inSewer: this.biel.inSewer,
+        });
+        this.events.push({
+          type: 'BielSkillCast',
+          skill,
+          character: char,
+          x: this.biel.x,
+          z: this.biel.z,
+          targetX: this.biel.x + nx * reach,
+          targetZ: this.biel.z + nz * reach,
+          yaw,
+          radius: reach,
+          inSewer: this.biel.inSewer,
+        });
+        return true;
+      }
+
+      if (skill === 'estacaDeGelo') {
+        // W — Pele da Montanha
+        this.biel.castAnimTimer = 0.44;
+        const shieldAmt = Math.round(this.biel.maxHp * 0.26 + 22 + u.escudo * 12);
+        this.biel.francisMountainShield = shieldAmt;
+        this.biel.francisMountainSkinTimer = 4.5 * durMult;
+        this.events.push({
+          type: 'BielSkillCast',
+          skill,
+          character: char,
+          x: this.biel.x,
+          z: this.biel.z,
+          targetX: this.biel.x,
+          targetZ: this.biel.z,
+          yaw,
+          radius: 3.8 * areaMult,
+          duration: this.biel.francisMountainSkinTimer,
+          inSewer: this.biel.inSewer,
+        });
+        return true;
+      }
+
+      if (skill === 'laminaDeAgua') {
+        // E — Investida Tectônica
+        this.biel.castAnimTimer = 0.42;
+        const dashSpd = 21.5 * (1 + Math.min(0.35, u.impulso * 0.05));
+        this.francisTectonicDash = {
+          timer: 0.35,
+          vx: nx * dashSpd,
+          vz: nz * dashSpd,
+          yaw,
+          hitIds: [],
+          dmg: dmg + this.biel.maxHp * 0.04,
+        };
+        this.events.push({
+          type: 'HeroDash',
+          character: char,
+          x: this.biel.x,
+          z: this.biel.z,
+          yaw,
+          inSewer: this.biel.inSewer,
+        });
+        this.events.push({
+          type: 'BielSkillCast',
+          skill,
+          character: char,
+          x: this.biel.x,
+          z: this.biel.z,
+          targetX: this.biel.x + nx * 7.5,
+          targetZ: this.biel.z + nz * 7.5,
+          yaw,
+          inSewer: this.biel.inSewer,
+        });
+        return true;
+      }
+
+      // R — Despertar do Colosso
+      // Mantém R pronto para reativação (recolher), iniciando recarga ao encerrar o Colosso
+      this.biel.bielSkillCooldowns.chuvaDePedras = 0;
+      this.francisTectonicDash = null;
+      this.biel.castAnimTimer = 0.65;
+      const baseProfileHp = CHARACTERS.francis.baseHp;
+      const bonusHp = Math.max(0, this.biel.maxHp - baseProfileHp);
+      const curHpRatio = Math.max(
+        0.05,
+        Math.min(1, this.biel.hp / Math.max(1, this.biel.maxHp)),
+      );
+      this.biel.maxHp = baseProfileHp;
+      this.biel.hp = this.devTestMode && this.devInvincible
+        ? baseProfileHp
+        : Math.max(1, Math.min(baseProfileHp, Math.round(baseProfileHp * curHpRatio)));
+
+      const spawnDist = 2.4;
+      const [colX, colZ] = this.constrainActorPosition(
+        this.biel.x,
+        this.biel.z,
+        this.biel.x + nx * spawnDist,
+        this.biel.z + nz * spawnDist,
+        Boolean(this.biel.inSewer),
+      );
+      const colossusMaxHp = Math.round(baseProfileHp * 1.45 + bonusHp * 2.0 + u.poderArcano * 15);
+      const mountainActive = (this.biel.francisMountainSkinTimer ?? 0) > 0;
+      const mountainCarryShield = Math.round(this.biel.francisMountainShield ?? 0);
+      this.biel.francisMountainShield = 0;
+      this.biel.francisMountainSkinTimer = 0;
+      const duration = FRANCIS_COLOSSUS_DURATION * durMult;
+
+      this.biel.francisColossus = {
+        active: true,
+        ownerId: 'local',
+        x: colX,
+        z: colZ,
+        yaw,
+        hp: colossusMaxHp,
+        maxHp: colossusMaxHp,
+        shield: mountainCarryShield,
+        maxShield: mountainCarryShield,
+        timer: duration,
+        maxDuration: duration,
+        transferredMaxHp: bonusHp,
+        armorBonus: FRANCIS_PASSIVE_ARMOR + u.armadura * 0.08 + (mountainActive ? 0.32 : 0),
+        resBonus: u.resistencia * 0.08 + (mountainActive ? 0.32 : 0),
+        fortalezaTimer: 0,
+        dashTimer: 0,
+        castAnimTimer: 0.45,
+        castSkillKind: null,
+        castAnimDuration: 0.45,
+        hurtFlash: 0,
+        comboStep: 0,
+        skillCooldowns: { bolaDeFogo: 0, estacaDeGelo: 0, laminaDeAgua: 0 },
+        inSewer: this.biel.inSewer,
+      };
+      this.events.push({
+        type: 'FrancisColossusAwaken',
+        x: this.biel.x,
+        z: this.biel.z,
+        colossusX: colX,
+        colossusZ: colZ,
+        inSewer: this.biel.inSewer,
+      });
+      this.events.push({
+        type: 'BielSkillCast',
+        skill,
+        character: char,
+        variant: 'cast',
+        x: this.biel.x,
+        z: this.biel.z,
+        targetX: colX,
+        targetZ: colZ,
+        yaw,
+        radius: 3.6,
         duration,
         inSewer: this.biel.inSewer,
       });
@@ -2500,6 +3142,32 @@ export class RustMirroredGameWorld {
     this.biel.activeBuffs = next;
   }
 
+  private applyDamageToColossus(rawDamage: number, isHeavyOrBoss: boolean): void {
+    const col = this.biel.francisColossus;
+    if (!col || !col.active || col.hp <= 0) return;
+    if (this.devTestMode && this.devInvincible) return;
+
+    const armorBonus = col.armorBonus ?? FRANCIS_PASSIVE_ARMOR;
+    const resBonus = col.resBonus ?? 0;
+    const armorMult = 1 / (1 + armorBonus);
+    const resMult = isHeavyOrBoss ? 1 / (1 + resBonus) : 1 / (1 + resBonus * 0.5);
+    const fortalezaMult = (col.fortalezaTimer ?? 0) > 0 ? 0.55 : 1.0;
+    let dmg = Math.max(1, rawDamage * armorMult * resMult * fortalezaMult);
+    const colShield = col.shield ?? 0;
+    if (colShield > 0) {
+      const absorbed = Math.min(colShield, dmg);
+      col.shield = colShield - absorbed;
+      dmg -= absorbed;
+    }
+    if (dmg > 0) {
+      col.hp -= dmg;
+      col.hurtFlash = 1.0;
+      if (col.hp <= 0) {
+        this.recallFrancisColossus(true);
+      }
+    }
+  }
+
   private applyDamageToBiel(rawDamage: number, isHeavyOrBoss: boolean): void {
     if (
       (this.devTestMode && this.devInvincible) ||
@@ -2509,13 +3177,55 @@ export class RustMirroredGameWorld {
       return;
     }
     const u = this.biel.upgrades;
-    const armorMult = 1 / (1 + u.armadura * 0.08);
-    const resMult = isHeavyOrBoss
-      ? 1 / (1 + u.resistencia * 0.08)
-      : 1 / (1 + u.resistencia * 0.04);
-    const buffDmgMult = this.hasBuff('templo') ? 0.85 : 1.0;
-    let dmg = Math.max(1, rawDamage * armorMult * resMult * buffDmgMult);
-    const curShield = this.biel.shield ?? 0;
+    const isFrancis = this.biel.character === 'francis';
+    const colActive = isFrancis && Boolean(this.biel.francisColossus?.active);
+
+    // Durante controle remoto do Colosso, Francis fica apenas com resistências básicas (sem bônus)
+    const armorScale = colActive
+      ? 0
+      : u.armadura * 0.08 + (isFrancis ? FRANCIS_PASSIVE_ARMOR : 0);
+    const resScale = colActive
+      ? 0
+      : isHeavyOrBoss
+        ? u.resistencia * 0.08
+        : u.resistencia * 0.04;
+    const armorMult = 1 / (1 + armorScale);
+    const resMult = 1 / (1 + resScale);
+    const mountainResMult =
+      isFrancis && !colActive && (this.biel.francisMountainSkinTimer ?? 0) > 0
+        ? 0.68
+        : 1.0;
+    const exhaustionMult =
+      isFrancis && (this.biel.francisExhaustionTimer ?? 0) > 0 ? 1.4 : 1.0;
+    const buffDmgMult = colActive ? 1.0 : this.hasBuff('templo') ? 0.85 : 1.0;
+
+    let dmg = Math.max(
+      1,
+      rawDamage * armorMult * resMult * mountainResMult * exhaustionMult * buffDmgMult,
+    );
+
+    // Acumula Fragmentos de Granito ao sofrer ataque (fora da forma do Colosso)
+    if (isFrancis && !colActive) {
+      this.biel.francisGraniteStacks = Math.min(
+        FRANCIS_MAX_GRANITE_STACKS,
+        (this.biel.francisGraniteStacks ?? 0) + 1,
+      );
+    }
+
+    // Escudo de Pele da Montanha absorve dano e explode se destruído
+    const mountainShield = !colActive ? (this.biel.francisMountainShield ?? 0) : 0;
+    if (mountainShield > 0) {
+      const absorbed = Math.min(mountainShield, dmg);
+      this.biel.francisMountainShield = mountainShield - absorbed;
+      dmg -= absorbed;
+      if ((this.biel.francisMountainShield ?? 0) <= 0) {
+        this.biel.francisMountainShield = 0;
+        this.biel.francisMountainSkinTimer = 0;
+        this.triggerFrancisMountainShatter();
+      }
+    }
+
+    const curShield = colActive ? 0 : (this.biel.shield ?? 0);
     if (curShield > 0) {
       const absorbed = Math.min(curShield, dmg);
       this.biel.shield = curShield - absorbed;
@@ -2587,7 +3297,207 @@ export class RustMirroredGameWorld {
       }
     }
 
-    if ((this.biel.dashTimer ?? 0) > 0) {
+    if ((this.biel.francisExhaustionTimer ?? 0) > 0) {
+      this.biel.francisExhaustionTimer = Math.max(
+        0,
+        (this.biel.francisExhaustionTimer ?? 0) - dt,
+      );
+    }
+    if ((this.biel.francisMountainSkinTimer ?? 0) > 0) {
+      this.biel.francisMountainSkinTimer = Math.max(
+        0,
+        (this.biel.francisMountainSkinTimer ?? 0) - dt,
+      );
+      if (
+        this.biel.francisMountainSkinTimer === 0 &&
+        (this.biel.francisMountainShield ?? 0) > 0
+      ) {
+        this.biel.francisMountainShield = 0;
+        this.triggerFrancisMountainShatter();
+      }
+    }
+
+    const activeCol =
+      this.biel.character === 'francis' && this.biel.francisColossus?.active
+        ? this.biel.francisColossus
+        : null;
+
+    if (activeCol) {
+      // Enquanto controla o Colosso, corpo de Francis fica imóvel
+      this.biel.velX = 0;
+      this.biel.velZ = 0;
+      this.biel.dashTimer = 0;
+      this.francisTectonicDash = null;
+
+      activeCol.timer = Math.max(0, activeCol.timer - dt);
+      if ((activeCol.fortalezaTimer ?? 0) > 0) {
+        activeCol.fortalezaTimer = Math.max(0, (activeCol.fortalezaTimer ?? 0) - dt);
+      }
+      if ((activeCol.castAnimTimer ?? 0) > 0) {
+        activeCol.castAnimTimer = Math.max(0, (activeCol.castAnimTimer ?? 0) - dt);
+      }
+      if ((activeCol.hurtFlash ?? 0) > 0) {
+        activeCol.hurtFlash = Math.max(0, (activeCol.hurtFlash ?? 0) - dt * 3);
+      }
+      if (activeCol.skillCooldowns) {
+        activeCol.skillCooldowns.bolaDeFogo = Math.max(0, activeCol.skillCooldowns.bolaDeFogo - dt);
+        activeCol.skillCooldowns.estacaDeGelo = Math.max(0, activeCol.skillCooldowns.estacaDeGelo - dt);
+        activeCol.skillCooldowns.laminaDeAgua = Math.max(0, activeCol.skillCooldowns.laminaDeAgua - dt);
+      }
+
+      if ((activeCol.dashTimer ?? 0) > 0) {
+        activeCol.dashTimer = Math.max(0, (activeCol.dashTimer ?? 0) - dt);
+        const rawX = activeCol.x + (activeCol.dashVx ?? 0) * dt;
+        const rawZ = activeCol.z + (activeCol.dashVz ?? 0) * dt;
+        const [cx, cz] = this.constrainActorPosition(
+          activeCol.x,
+          activeCol.z,
+          rawX,
+          rawZ,
+          Boolean(activeCol.inSewer),
+        );
+        activeCol.x = cx;
+        activeCol.z = cz;
+        const dashSpeed = Math.max(1, Math.hypot(activeCol.dashVx ?? 0, activeCol.dashVz ?? 0));
+        const dnx = (activeCol.dashVx ?? 0) / dashSpeed;
+        const dnz = (activeCol.dashVz ?? 0) / dashSpeed;
+        for (const enemy of this.enemies) {
+          if (enemy.hp <= 0 || Boolean(enemy.inSewer) !== Boolean(activeCol.inSewer)) continue;
+          if (this.francisColossusDashHitIds.includes(enemy.id)) continue;
+          if (Math.hypot(enemy.x - activeCol.x, enemy.z - activeCol.z) <= enemy.radius + 1.45) {
+            this.francisColossusDashHitIds.push(enemy.id);
+            const dealt = this.computeHitDamage(
+              enemy,
+              (this.getEffectiveBaseDamage() + activeCol.maxHp * 0.04) * 0.9,
+            );
+            enemy.hp -= dealt;
+            enemy.hitFlash = 1.0;
+            if (!(this.devTestMode && this.devEnemiesPassive) && !enemy.isBoss) {
+              const sideX = -dnz;
+              const sideZ = dnx;
+              const sign =
+                (enemy.x - activeCol.x) * sideX + (enemy.z - activeCol.z) * sideZ >= 0 ? 1 : -1;
+              enemy.x += (sideX * sign * 1.4 + dnx * 0.8);
+              enemy.z += (sideZ * sign * 1.4 + dnz * 0.8);
+            }
+          }
+        }
+        if (activeCol.dashTimer === 0) {
+          this.triggerColossusQuake(
+            activeCol.x,
+            activeCol.z,
+            4.2,
+            (this.getEffectiveBaseDamage() * 1.2 + activeCol.maxHp * 0.05),
+            Boolean(activeCol.inSewer),
+          );
+          this.francisColossusDashHitIds = [];
+        }
+      } else {
+        const moveLen = Math.hypot(moveX, moveZ);
+        if (moveLen > 0.001) {
+          const spd = this.getColossusEffectiveSpeed();
+          const nx = moveX / moveLen;
+          const nz = moveZ / moveLen;
+          const [cx, cz] = this.constrainActorPosition(
+            activeCol.x,
+            activeCol.z,
+            activeCol.x + nx * spd * dt,
+            activeCol.z + nz * spd * dt,
+            Boolean(activeCol.inSewer),
+          );
+          activeCol.x = cx;
+          activeCol.z = cz;
+          if ((activeCol.castAnimTimer ?? 0) <= 0) {
+            activeCol.yaw = Math.atan2(nx, nz);
+          }
+        }
+      }
+
+      if (this.devTestMode && this.devInvincible && activeCol.active) {
+        activeCol.hp = activeCol.maxHp;
+      }
+      if (activeCol.timer <= 0) {
+        this.recallFrancisColossus(false);
+      }
+    } else if (this.francisTectonicDash) {
+      const dash = this.francisTectonicDash;
+      dash.timer = Math.max(0, dash.timer - dt);
+      const rawNextX = this.biel.x + dash.vx * dt;
+      const rawNextZ = this.biel.z + dash.vz * dt;
+      const [cx, cz] = this.constrainPosition(rawNextX, rawNextZ);
+      const hitWall = Math.hypot(cx - rawNextX, cz - rawNextZ) > 0.08;
+      this.biel.x = cx;
+      this.biel.z = cz;
+      this.biel.velX = 0;
+      this.biel.velZ = 0;
+
+      const dashSpd = Math.max(1, Math.hypot(dash.vx, dash.vz));
+      const dnx = dash.vx / dashSpd;
+      const dnz = dash.vz / dashSpd;
+      let stoppedByBoss = false;
+
+      for (const enemy of this.enemies) {
+        if (enemy.hp <= 0 || Boolean(enemy.inSewer) !== Boolean(this.biel.inSewer)) continue;
+        if (Math.hypot(enemy.x - cx, enemy.z - cz) <= enemy.radius + 1.15) {
+          if (enemy.isBoss) {
+            const dealt = this.computeHitDamage(enemy, dash.dmg * 1.55);
+            enemy.hp -= dealt;
+            enemy.hitFlash = 1.0;
+            this.applyLifesteal(dealt);
+            this.events.push({ type: 'EnemyHit', x: enemy.x, z: enemy.z, inSewer: enemy.inSewer });
+            this.events.push({
+              type: 'FrancisTectonicCrash',
+              x: cx,
+              z: cz,
+              radius: 3.4,
+              wallHit: false,
+              inSewer: this.biel.inSewer,
+            });
+            stoppedByBoss = true;
+            break;
+          }
+          if (!dash.hitIds.includes(enemy.id)) {
+            dash.hitIds.push(enemy.id);
+            const dealt = this.computeHitDamage(enemy, dash.dmg * 0.78);
+            enemy.hp -= dealt;
+            enemy.hitFlash = 1.0;
+            this.applyLifesteal(dealt);
+            if (!(this.devTestMode && this.devEnemiesPassive)) {
+              const sideX = -dnz;
+              const sideZ = dnx;
+              const sign = (enemy.x - cx) * sideX + (enemy.z - cz) * sideZ >= 0 ? 1 : -1;
+              enemy.x += sideX * sign * 1.5 + dnx * 0.9;
+              enemy.z += sideZ * sign * 1.5 + dnz * 0.9;
+            }
+            this.events.push({ type: 'EnemyHit', x: enemy.x, z: enemy.z, inSewer: enemy.inSewer });
+          }
+        }
+      }
+
+      if (hitWall) {
+        const boomRadius = 4.2 * (1 + u.areaDeEfeito * 0.12) * 1.15;
+        for (const enemy of this.enemies) {
+          if (enemy.hp <= 0 || Boolean(enemy.inSewer) !== Boolean(this.biel.inSewer)) continue;
+          if (Math.hypot(enemy.x - cx, enemy.z - cz) <= boomRadius + enemy.radius) {
+            const dealt = this.computeHitDamage(enemy, dash.dmg * 1.25);
+            enemy.hp -= dealt;
+            enemy.hitFlash = 1.0;
+            this.applyLifesteal(dealt);
+          }
+        }
+        this.events.push({
+          type: 'FrancisTectonicCrash',
+          x: cx,
+          z: cz,
+          radius: boomRadius,
+          wallHit: true,
+          inSewer: this.biel.inSewer,
+        });
+        this.francisTectonicDash = null;
+      } else if (stoppedByBoss || dash.timer <= 0) {
+        this.francisTectonicDash = null;
+      }
+    } else if ((this.biel.dashTimer ?? 0) > 0) {
       this.biel.dashTimer = Math.max(0, (this.biel.dashTimer ?? 0) - dt);
       const nextX = this.biel.x + (this.biel.dashVx ?? 0) * dt;
       const nextZ = this.biel.z + (this.biel.dashVz ?? 0) * dt;
@@ -3438,6 +4348,21 @@ export class RustMirroredGameWorld {
         ) {
           continue;
         }
+        const liveCol =
+          this.biel.character === 'francis' && this.biel.francisColossus?.active
+            ? this.biel.francisColossus
+            : null;
+        if (
+          liveCol &&
+          Boolean(proj.inSewer) === Boolean(liveCol.inSewer) &&
+          Math.hypot(proj.x - liveCol.x, proj.z - liveCol.z) <= proj.radius + 0.9
+        ) {
+          this.applyDamageToColossus(
+            proj.damage,
+            proj.kind.startsWith('boss_') || proj.kind === 'runic',
+          );
+          continue;
+        }
         if (
           Boolean(proj.inSewer) === Boolean(this.biel.inSewer) &&
           Math.hypot(proj.x - this.biel.x, proj.z - this.biel.z) <=
@@ -3480,6 +4405,20 @@ export class RustMirroredGameWorld {
               owner.chargeVz = (cdz / cdist) * chargeSpeed;
               owner.yaw = Math.atan2(cdx / cdist, cdz / cdist);
             }
+          }
+          const liveCol =
+            this.biel.character === 'francis' && this.biel.francisColossus?.active
+              ? this.biel.francisColossus
+              : null;
+          if (
+            liveCol &&
+            Boolean(tel.inSewer) === Boolean(liveCol.inSewer) &&
+            Math.hypot(liveCol.x - tel.x, liveCol.z - tel.z) <= tel.radius + 0.8
+          ) {
+            this.applyDamageToColossus(
+              tel.damage,
+              tel.kind === 'void_rupture' || tel.kind === 'abyssal_nova',
+            );
           }
           if (
             Boolean(tel.inSewer) === Boolean(this.biel.inSewer) &&
@@ -3588,21 +4527,43 @@ export class RustMirroredGameWorld {
       const nightDmgMult = nightActive ? 1.15 : 1.0;
       const nightCdMult = nightActive ? 0.8 : 1.0;
 
-      const samePlane = Boolean(enemy.inSewer) === Boolean(this.biel.inSewer);
+      const liveCol =
+        this.biel.character === 'francis' && this.biel.francisColossus?.active
+          ? this.biel.francisColossus
+          : null;
+      const samePlaneBiel = Boolean(enemy.inSewer) === Boolean(this.biel.inSewer);
+      const samePlaneCol = liveCol ? Boolean(enemy.inSewer) === Boolean(liveCol.inSewer) : false;
+
+      const distBielOnly = samePlaneBiel
+        ? Math.hypot(this.biel.x - enemy.x, this.biel.z - enemy.z)
+        : Infinity;
+      const distColOnly =
+        liveCol && samePlaneCol
+          ? Math.hypot(liveCol.x - enemy.x, liveCol.z - enemy.z)
+          : Infinity;
+      const targetIsColossus = Boolean(liveCol && samePlaneCol && distColOnly <= distBielOnly);
+      const targetX = targetIsColossus ? liveCol!.x : this.biel.x;
+      const targetZ = targetIsColossus ? liveCol!.z : this.biel.z;
+      const targetZone = getZoneFromCoords(targetX, targetZ);
+      const targetDistAltar = enemy.inSewer
+        ? Infinity
+        : Math.hypot(targetX - ALTAR_POS.x, targetZ - ALTAR_POS.z);
+
+      const samePlane = targetIsColossus ? samePlaneCol : samePlaneBiel;
       const canChase = !samePlane
         ? false
         : enemy.inSewer
           ? true
           : enemy.zone === 1
-            ? distAltar > ALTAR_RADIUS + 2.5 && this.biel.z > -24.5
+            ? targetDistAltar > ALTAR_RADIUS + 2.5 && targetZ > -24.5
             : enemy.zone === 2
-              ? this.biel.z <= -24.5 && this.biel.z > -91.5
+              ? targetZ <= -24.5 && targetZ > -91.5
               : enemy.zone === 3
-                ? this.biel.z <= -91.5 && this.biel.z > -187.5
-                : playerZone === enemy.zone;
+                ? targetZ <= -91.5 && targetZ > -187.5
+                : targetZone === enemy.zone;
 
-      const dx = this.biel.x - enemy.x;
-      const dz = this.biel.z - enemy.z;
+      const dx = targetX - enemy.x;
+      const dz = targetZ - enemy.z;
       const distBiel = samePlane ? Math.hypot(dx, dz) : Infinity;
 
       const immobilized = (enemy.rootTimer ?? 0) > 0 || (enemy.suspendTimer ?? 0) > 0;
@@ -3616,8 +4577,8 @@ export class RustMirroredGameWorld {
         const isRangedKind =
           !enemy.isBoss &&
           (enemy.kind === 'EspectroAmetista' || enemy.kind === 'SentinelaRunica');
-        const tx = canChase && distBiel < aggroRadius ? this.biel.x : enemy.homeX;
-        const tz = canChase && distBiel < aggroRadius ? this.biel.z : enemy.homeZ;
+        const tx = canChase && distBiel < aggroRadius ? targetX : enemy.homeX;
+        const tz = canChase && distBiel < aggroRadius ? targetZ : enemy.homeZ;
         const tdx = tx - enemy.x;
         const tdz = tz - enemy.z;
         const tdist = Math.hypot(tdx, tdz);
@@ -3686,20 +4647,27 @@ export class RustMirroredGameWorld {
       if (canChase && distBiel < aggroRadius && (enemy.actionCooldown ?? 0) <= 0) {
         this.triggerEnemyCombatAction(
           enemy,
-          this.biel.x,
-          this.biel.z,
+          targetX,
+          targetZ,
           distBiel,
           nightDmgMult,
           nightCdMult,
         );
       }
 
-      if (samePlane && distBiel <= enemy.radius + 0.65 && enemy.attackTimer <= 0) {
+      if (samePlane && distBiel <= enemy.radius + (targetIsColossus ? 1.15 : 0.65) && enemy.attackTimer <= 0) {
         enemy.attackTimer = 0.85 * nightCdMult;
-        this.applyDamageToBiel(
-          enemy.contactDamage * nightDmgMult,
-          enemy.isBoss || enemy.zone >= 2,
-        );
+        if (targetIsColossus) {
+          this.applyDamageToColossus(
+            enemy.contactDamage * nightDmgMult,
+            enemy.isBoss || enemy.zone >= 2,
+          );
+        } else {
+          this.applyDamageToBiel(
+            enemy.contactDamage * nightDmgMult,
+            enemy.isBoss || enemy.zone >= 2,
+          );
+        }
       }
     }
 
@@ -3721,6 +4689,10 @@ export class RustMirroredGameWorld {
     }
 
     if (this.biel.hp <= 0) {
+      if (this.biel.francisColossus?.active) {
+        this.recallFrancisColossus(false, true);
+      }
+      this.francisTectonicDash = null;
       if (u.ressurgimento > 0 && this.biel.reviveReady) {
         this.biel.reviveReady = false;
         const revivePct = Math.min(1.0, 0.45 + (u.ressurgimento - 1) * 0.15);
@@ -3731,6 +4703,9 @@ export class RustMirroredGameWorld {
       } else {
         this.biel.hp = this.biel.maxHp;
         this.biel.shield = maxShield;
+        this.biel.francisMountainShield = 0;
+        this.biel.francisMountainSkinTimer = 0;
+        this.biel.francisExhaustionTimer = 0;
         this.biel.reviveReady = u.ressurgimento > 0;
         this.biel.inSewer = false;
         this.biel.dashTimer = 0;
@@ -4230,11 +5205,25 @@ export class RustMirroredGameWorld {
   }
 
   private constrainPosition(x: number, z: number): [number, number] {
-    if (this.biel.inSewer) {
+    return this.constrainActorPosition(
+      this.biel.x,
+      this.biel.z,
+      x,
+      z,
+      Boolean(this.biel.inSewer),
+    );
+  }
+
+  private constrainActorPosition(
+    prevX: number,
+    prevZ: number,
+    x: number,
+    z: number,
+    inSewer = false,
+  ): [number, number] {
+    if (inSewer) {
       return resolveSewerStaticCollisions(x, z, 0.65);
     }
-
-    const prevZ = this.biel.z;
 
     if (prevZ >= -21.2) {
       if (z < -21.2) {
@@ -4297,8 +5286,8 @@ export class RustMirroredGameWorld {
     }
 
     return resolveCityAndForestMovement(
-      this.biel.x,
-      this.biel.z,
+      prevX,
+      prevZ,
       x,
       z,
       (cx, cz) => this.clampZone4(cx, cz),
@@ -4956,12 +5945,26 @@ export class RustMirroredGameWorld {
       })),
       inSewer: Boolean(this.biel.inSewer),
       nearChest,
-      bielSkillCooldowns: {
-        bolaDeFogo: Number((this.biel.bielSkillCooldowns?.bolaDeFogo ?? 0).toFixed(1)),
-        estacaDeGelo: Number((this.biel.bielSkillCooldowns?.estacaDeGelo ?? 0).toFixed(1)),
-        laminaDeAgua: Number((this.biel.bielSkillCooldowns?.laminaDeAgua ?? 0).toFixed(1)),
-        chuvaDePedras: Number((this.biel.bielSkillCooldowns?.chuvaDePedras ?? 0).toFixed(1)),
-      },
+      bielSkillCooldowns:
+        this.biel.character === 'francis' && this.biel.francisColossus?.active
+          ? {
+              bolaDeFogo: Number(
+                (this.biel.francisColossus.skillCooldowns?.bolaDeFogo ?? 0).toFixed(1),
+              ),
+              estacaDeGelo: Number(
+                (this.biel.francisColossus.skillCooldowns?.estacaDeGelo ?? 0).toFixed(1),
+              ),
+              laminaDeAgua: Number(
+                (this.biel.francisColossus.skillCooldowns?.laminaDeAgua ?? 0).toFixed(1),
+              ),
+              chuvaDePedras: 0,
+            }
+          : {
+              bolaDeFogo: Number((this.biel.bielSkillCooldowns?.bolaDeFogo ?? 0).toFixed(1)),
+              estacaDeGelo: Number((this.biel.bielSkillCooldowns?.estacaDeGelo ?? 0).toFixed(1)),
+              laminaDeAgua: Number((this.biel.bielSkillCooldowns?.laminaDeAgua ?? 0).toFixed(1)),
+              chuvaDePedras: Number((this.biel.bielSkillCooldowns?.chuvaDePedras ?? 0).toFixed(1)),
+            },
       bielSkillMaxCooldowns: this.getBielSkillMaxCooldowns(),
       bielSkillRecast: this.getBielSkillRecastState(),
       unlockedSkills,
@@ -4977,6 +5980,19 @@ export class RustMirroredGameWorld {
       endgameUnlocked: this.isEndgameUnlocked(),
       endgameBossTier: this.endgameBossTier,
       comboStep: this.biel.comboStep ?? 0,
+      francisGraniteStacks: this.biel.francisGraniteStacks ?? 0,
+      francisMountainSkinTimer: Number((this.biel.francisMountainSkinTimer ?? 0).toFixed(1)),
+      francisMountainShield: Math.ceil(this.biel.francisMountainShield ?? 0),
+      francisExhaustionTimer: Number((this.biel.francisExhaustionTimer ?? 0).toFixed(1)),
+      francisColossus: this.biel.francisColossus?.active
+        ? {
+            ...this.biel.francisColossus,
+            hp: Math.max(0, Math.ceil(this.biel.francisColossus.hp)),
+            maxHp: Math.ceil(this.biel.francisColossus.maxHp),
+            shield: Math.ceil(this.biel.francisColossus.shield ?? 0),
+            timer: Number(Math.max(0, this.biel.francisColossus.timer).toFixed(1)),
+          }
+        : null,
       connectedPlayers: [],
     };
   }

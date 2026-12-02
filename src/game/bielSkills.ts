@@ -343,47 +343,47 @@ export const HERO_SKILL_META: Record<
   francis: {
     bolaDeFogo: {
       id: 'bolaDeFogo',
-      hotkey: '1',
-      name: 'Martelo Flamejante',
-      shortName: 'Brasa',
-      cooldown: 4.8,
-      cost: 120,
+      hotkey: '1 · Q',
+      name: 'Impacto Sísmico',
+      shortName: 'Q · Sísmico',
+      cooldown: 5.5,
+      cost: 60,
       description:
-        'Arremessa uma onda de magma que detona em grande raio e queima os inimigos atingidos.',
-      accentColor: '#fb923c',
+        'Ergue o martelo e golpeia o chão em cone frontal, causando lentidão (dano bônus no centro). Gera Fragmentos de Granito ao acertar inimigos.',
+      accentColor: '#f59e0b',
     },
     estacaDeGelo: {
       id: 'estacaDeGelo',
-      hotkey: '2',
-      name: 'Quebra-Gelo',
-      shortName: 'Quebra',
-      cooldown: 5.4,
-      cost: 180,
+      hotkey: '2 · W',
+      name: 'Pele da Montanha',
+      shortName: 'W · Montanha',
+      cooldown: 8.5,
+      cost: 90,
       description:
-        'Dispara um impacto glacial pesado que perfura alvos e reduz drasticamente o avanço.',
-      accentColor: '#38bdf8',
+        'Bate o martelo no peito, recebendo escudo, resistências física/mágica e proteção contra lentidão. Ao quebrar ou expirar, explode fragmentos ao redor.',
+      accentColor: '#d97706',
     },
     laminaDeAgua: {
       id: 'laminaDeAgua',
-      hotkey: '3',
-      name: 'Varrida Colossal',
-      shortName: 'Varrida',
-      cooldown: 5.2,
-      cost: 220,
+      hotkey: '3 · E',
+      name: 'Investida Tectônica',
+      shortName: 'E · Tectônica',
+      cooldown: 7.0,
+      cost: 120,
       description:
-        'Onda colossal em arco gigante que atravessa e repele todos os inimigos da frente.',
-      accentColor: '#fbbf24',
+        'Avança em linha reta empurrando inimigos. Para com golpe pesado ao atingir chefes ou explode pedras ao colidir com paredes.',
+      accentColor: '#ea580c',
     },
     chuvaDePedras: {
       id: 'chuvaDePedras',
-      hotkey: '4',
-      name: 'Juízo Tectônico',
-      shortName: 'Tectônico',
-      cooldown: 8.0,
-      cost: 320,
+      hotkey: '4 · R',
+      name: 'Despertar do Colosso',
+      shortName: 'R · Colosso',
+      cooldown: 18.0,
+      cost: 180,
       description:
-        'Faz cair rochas colossais em ondas sobre a área escolhida com dano massivo.',
-      accentColor: '#d97706',
+        'Finca o martelo no chão e controla um Colosso de pedra remotamente. Transfere vida bônus e resistências para o Colosso (Q/W/E próprios), mas deixa Francis imóvel e vulnerável.',
+      accentColor: '#fbbf24',
     },
   },
   anchie: {
@@ -710,12 +710,104 @@ export const HERO_SKILL_META: Record<
   },
 };
 
+export interface FrancisPassiveMeta {
+  name: string;
+  badge: string;
+  summary: string;
+  effects: Array<{
+    key: string;
+    title: string;
+    description: string;
+    accentColor: string;
+  }>;
+}
+
+export const FRANCIS_PASSIVE_META: FrancisPassiveMeta = {
+  name: 'Coração de Granito',
+  badge: 'Passiva · Sempre Ativa',
+  summary:
+    'A camada natural de rocha concede +50 de Vida Máxima e resistência física. Ataques básicos causam dano extra pela vida máxima, e sofrer ataques acumula até 5 Fragmentos de Granito.',
+  effects: [
+    {
+      key: 'vigor',
+      title: 'Camada de Rocha',
+      description: '+50 Vida Máx., redução física passiva e golpes básicos escalados com a vida máxima.',
+      accentColor: '#f59e0b',
+    },
+    {
+      key: 'fragmentos',
+      title: 'Fragmentos de Granito (5 acúmulos)',
+      description:
+        'Ao acumular 5 fragmentos sofrendo dano ou acertando o Q, o próximo ataque básico causa dano bônus e cura Francis.',
+      accentColor: '#fbbf24',
+    },
+  ],
+};
+
+export const FRANCIS_COLOSSUS_SKILLS: Record<BielSkillId, BielSkillMeta> = {
+  bolaDeFogo: {
+    id: 'bolaDeFogo',
+    hotkey: '1 · Q',
+    name: 'Punho da Ruína',
+    shortName: 'Q · Ruína',
+    cooldown: 4.0,
+    cost: 0,
+    description:
+      'O Colosso ergue o braço e esmaga o solo com impacto pesado, causando dano em área e empurrando inimigos (dano bônus no centro).',
+    accentColor: '#f59e0b',
+  },
+  estacaDeGelo: {
+    id: 'estacaDeGelo',
+    hotkey: '2 · W',
+    name: 'Fortaleza Viva',
+    shortName: 'W · Fortaleza',
+    cooldown: 6.5,
+    cost: 0,
+    description:
+      'O Colosso cruza os braços e endurece sua rocha, ganhando escudo e alta redução de dano enquanto se move mais devagar.',
+    accentColor: '#d97706',
+  },
+  laminaDeAgua: {
+    id: 'laminaDeAgua',
+    hotkey: '3 · E',
+    name: 'Passos da Montanha',
+    shortName: 'E · Passos',
+    cooldown: 5.5,
+    cost: 0,
+    description:
+      'O Colosso avança em investida pesada, empurrando adversários no caminho e causando um pequeno terremoto ao parar.',
+    accentColor: '#ea580c',
+  },
+  chuvaDePedras: {
+    id: 'chuvaDePedras',
+    hotkey: '4 · R',
+    name: 'Recolher Colosso',
+    shortName: 'R · Recolher',
+    cooldown: 18.0,
+    cost: 0,
+    description:
+      'Desfaz o Colosso e devolve a energia dourada pelo solo até Francis, encerrando o controle remoto antes do tempo limite.',
+    accentColor: '#fbbf24',
+  },
+};
+
 export function getHeroSkillMeta(
   character: CharacterId | undefined,
   skillId: BielSkillId,
 ): BielSkillMeta {
   const table = (character && HERO_SKILL_META[character]) || BIEL_SKILL_META;
   return table[skillId] ?? BIEL_SKILL_META[skillId];
+}
+
+export function getEffectiveHeroSkillMeta(
+  character: CharacterId | undefined,
+  skillId: BielSkillId,
+  francisColossusActive?: boolean,
+): BielSkillMeta {
+  if (character === 'francis' && francisColossusActive) {
+    return FRANCIS_COLOSSUS_SKILLS[skillId];
+  }
+  return getHeroSkillMeta(character, skillId);
 }
 
 export function isValidBielSkillId(id: unknown): id is BielSkillId {

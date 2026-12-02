@@ -24,6 +24,7 @@ import {
   FlaskConical,
   Gauge,
   Ghost,
+  Hammer,
   Heart,
   HeartPulse,
   Home,
@@ -74,9 +75,10 @@ import {
   BIEL_PASSIVE_META,
   BIEL_SKILL_META,
   BIEL_SKILL_ORDER,
+  FRANCIS_PASSIVE_META,
   MAX_EQUIPPED_SKILLS,
   createInitialBielSkillCooldowns,
-  getHeroSkillMeta,
+  getEffectiveHeroSkillMeta,
 } from './game/bielSkills';
 import { BielSceneController } from './game/BielScene';
 import { CHARACTERS, CHARACTER_LIST } from './game/characters';
@@ -113,6 +115,7 @@ import {
   BielSkillId,
   BielSkillRecastState,
   CharacterId,
+  FrancisAnimationShowcaseId,
   GameMode,
   HudSnapshot,
   NpcId,
@@ -160,6 +163,51 @@ const BIEL_DEV_SHOWCASE_GROUPS: Array<{
       { id: 'suprimido', label: 'Suprimido' },
       { id: 'morte', label: 'Morte' },
       { id: 'renascer', label: 'Renascer' },
+    ],
+  },
+];
+
+const FRANCIS_DEV_SHOWCASE_GROUPS: Array<{
+  title: string;
+  items: Array<{ id: FrancisAnimationShowcaseId; label: string }>;
+}> = [
+  {
+    title: 'Francis · Movimento & Combate',
+    items: [
+      { id: 'caminhar', label: 'Caminhar' },
+      { id: 'correr', label: 'Correr' },
+      { id: 'ataque', label: 'Ataque Básico' },
+      { id: 'q_impacto', label: 'Q · Impacto Sísmico' },
+      { id: 'w_pele', label: 'W · Pele da Montanha' },
+      { id: 'e_investida', label: 'E · Investida Tectônica' },
+      { id: 'r_colosso', label: 'R · Despertar do Colosso' },
+    ],
+  },
+  {
+    title: 'Francis · Estados',
+    items: [
+      { id: 'retorno', label: 'Voltar p/ Base' },
+      { id: 'dancar', label: 'Dançar' },
+      { id: 'atordoado', label: 'Atordoado' },
+      { id: 'enraizado', label: 'Enraizado' },
+      { id: 'suprimido', label: 'Suprimido' },
+      { id: 'morte', label: 'Morte' },
+      { id: 'renascer', label: 'Renascer' },
+    ],
+  },
+  {
+    title: 'Colosso · Exclusivas',
+    items: [
+      { id: 'col_caminhar', label: 'Caminhar' },
+      { id: 'col_correr', label: 'Correr' },
+      { id: 'col_ataque', label: 'Ataque Básico' },
+      { id: 'col_q', label: 'Q · Punho da Ruína' },
+      { id: 'col_w', label: 'W · Fortaleza Viva' },
+      { id: 'col_e', label: 'E · Passos da Montanha' },
+      { id: 'col_atordoado', label: 'Atordoado' },
+      { id: 'col_enraizado', label: 'Enraizado' },
+      { id: 'col_suprimido', label: 'Suprimido' },
+      { id: 'col_morte', label: 'Morte' },
     ],
   },
 ];
@@ -237,7 +285,20 @@ function getBielRecastInfo(
   character: CharacterId,
   recast?: BielSkillRecastState,
 ): { active: boolean; label: string | null } {
-  if (character !== 'biel' || !recast) return { active: false, label: null };
+  if (!recast) return { active: false, label: null };
+  if (character === 'francis') {
+    if (skill === 'chuvaDePedras' && recast.francisColossusActive) {
+      return {
+        active: true,
+        label:
+          recast.francisColossusRemaining !== undefined
+            ? `Recolher ${recast.francisColossusRemaining.toFixed(1)}s`
+            : 'Recolher R',
+      };
+    }
+    return { active: false, label: null };
+  }
+  if (character !== 'biel') return { active: false, label: null };
   if (skill === 'bolaDeFogo' && recast.seedActive) {
     return { active: true, label: 'Reativar Q' };
   }
@@ -286,6 +347,38 @@ function getBielSkillVisual(skill: BielSkillId, character?: CharacterId) {
           boxClass: 'bg-violet-500/15 border-violet-500/40',
           btnClass: 'bg-violet-600 hover:bg-violet-500 text-white',
           hotkeyClass: 'text-violet-300',
+        };
+    }
+  }
+  if (character === 'francis') {
+    switch (skill) {
+      case 'bolaDeFogo':
+        return {
+          icon: <Hammer className="w-4 h-4 text-amber-400 shrink-0" />,
+          boxClass: 'bg-amber-500/15 border-amber-500/40',
+          btnClass: 'bg-amber-600 hover:bg-amber-500 text-slate-950',
+          hotkeyClass: 'text-amber-300',
+        };
+      case 'estacaDeGelo':
+        return {
+          icon: <Shield className="w-4 h-4 text-yellow-300 shrink-0" />,
+          boxClass: 'bg-yellow-500/15 border-yellow-500/40',
+          btnClass: 'bg-yellow-600 hover:bg-yellow-500 text-slate-950',
+          hotkeyClass: 'text-yellow-300',
+        };
+      case 'laminaDeAgua':
+        return {
+          icon: <Wind className="w-4 h-4 text-orange-400 shrink-0" />,
+          boxClass: 'bg-orange-500/15 border-orange-500/40',
+          btnClass: 'bg-orange-600 hover:bg-orange-500 text-white',
+          hotkeyClass: 'text-orange-300',
+        };
+      case 'chuvaDePedras':
+        return {
+          icon: <Mountain className="w-4 h-4 text-amber-300 shrink-0" />,
+          boxClass: 'bg-amber-500/20 border-amber-400/50',
+          btnClass: 'bg-amber-500 hover:bg-amber-400 text-slate-950',
+          hotkeyClass: 'text-amber-300',
         };
     }
   }
@@ -411,6 +504,7 @@ export default function App() {
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [devBielAnimOpen, setDevBielAnimOpen] = useState(false);
+  const [devFrancisAnimOpen, setDevFrancisAnimOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<'melhorias' | 'habilidades' | null>(
     null,
   );
@@ -1219,6 +1313,56 @@ export default function App() {
                   ))}
                 </div>
               )}
+
+              {hud.character === 'francis' && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-mono-num ${
+                      (hud.francisGraniteStacks ?? 0) >= 5
+                        ? 'bg-amber-500/25 border-amber-400 text-amber-200 font-bold'
+                        : 'bg-stone-900/90 border-stone-700 text-amber-200/90'
+                    }`}
+                  >
+                    <Mountain className="w-2.5 h-2.5 text-amber-400 shrink-0" />
+                    <span>
+                      Granito {hud.francisGraniteStacks ?? 0}/5
+                      {(hud.francisGraniteStacks ?? 0) >= 5 ? ' · Golpe!' : ''}
+                    </span>
+                  </span>
+
+                  {(hud.francisMountainSkinTimer ?? 0) > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-yellow-950/85 border border-yellow-500/50 px-1.5 py-0.5 text-[10px] font-mono-num text-yellow-200">
+                      <Shield className="w-2.5 h-2.5 text-yellow-300 shrink-0" />
+                      <span>
+                        Escudo {hud.francisMountainShield ?? 0} ·{' '}
+                        {(hud.francisMountainSkinTimer ?? 0).toFixed(1)}s
+                      </span>
+                    </span>
+                  )}
+
+                  {hud.francisColossus?.active && (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-orange-950/90 border border-amber-400/70 px-1.5 py-0.5 text-[10px] font-mono-num font-semibold text-amber-200">
+                      <Mountain className="w-2.5 h-2.5 text-amber-300 shrink-0" />
+                      <span>
+                        Colosso {hud.francisColossus.hp}/{hud.francisColossus.maxHp}
+                        {(hud.francisColossus.shield ?? 0) > 0
+                          ? ` (+${hud.francisColossus.shield})`
+                          : ''}{' '}
+                        · {hud.francisColossus.timer.toFixed(1)}s
+                      </span>
+                    </span>
+                  )}
+
+                  {(hud.francisExhaustionTimer ?? 0) > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-rose-950/90 border border-rose-500/60 px-1.5 py-0.5 text-[10px] font-mono-num font-semibold text-rose-200">
+                      <ShieldAlert className="w-2.5 h-2.5 text-rose-400 shrink-0" />
+                      <span>
+                        Exaustão {(hud.francisExhaustionTimer ?? 0).toFixed(1)}s
+                      </span>
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Barra do Chefe da Zona no Centro Superior (PC) */}
@@ -1505,6 +1649,70 @@ export default function App() {
                                 className={`min-h-[28px] px-1.5 rounded-lg border text-[10px] font-semibold truncate transition-colors cursor-pointer ${
                                   active
                                     ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                                    : 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-200'
+                                }`}
+                              >
+                                {item.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-2.5 pt-2 border-t border-slate-800">
+                <div className="flex items-center justify-between gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setDevFrancisAnimOpen((v) => !v)}
+                    className="flex items-center gap-1.5 text-xs font-semibold text-amber-300 hover:text-amber-200 cursor-pointer"
+                  >
+                    <Hammer className="w-3.5 h-3.5 shrink-0" />
+                    <span>Animações do Francis & Colosso</span>
+                    {devFrancisAnimOpen ? (
+                      <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                  </button>
+                  {hud.devFrancisAnim && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        controllerRef.current?.triggerDevFrancisAnimation(null)
+                      }
+                      className="px-2 py-0.5 rounded bg-rose-950/80 border border-rose-500/40 text-[10px] font-semibold text-rose-200 hover:bg-rose-900/80 cursor-pointer"
+                    >
+                      Parar
+                    </button>
+                  )}
+                </div>
+
+                {devFrancisAnimOpen && (
+                  <div className="mt-2 space-y-2">
+                    {FRANCIS_DEV_SHOWCASE_GROUPS.map((grp) => (
+                      <div key={grp.title}>
+                        <div className="text-[10px] font-semibold text-slate-400 mb-1">
+                          {grp.title}
+                        </div>
+                        <div className="grid grid-cols-2 gap-1">
+                          {grp.items.map((item) => {
+                            const active = hud.devFrancisAnim === item.id;
+                            return (
+                              <button
+                                key={item.id}
+                                type="button"
+                                onClick={() =>
+                                  controllerRef.current?.triggerDevFrancisAnimation(
+                                    item.id,
+                                  )
+                                }
+                                className={`min-h-[28px] px-1.5 rounded-lg border text-[10px] font-semibold truncate transition-colors cursor-pointer ${
+                                  active
+                                    ? 'bg-amber-500/20 border-amber-400 text-amber-200'
                                     : 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-200'
                                 }`}
                               >
@@ -2872,9 +3080,30 @@ export default function App() {
                       </div>
                     )}
 
+                    {hud.character === 'francis' && (
+                      <div className="mb-2.5 rounded-lg bg-slate-950/90 border border-amber-500/45 p-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-300">
+                            <Mountain className="w-3.5 h-3.5 shrink-0" />
+                            Passiva · {FRANCIS_PASSIVE_META.name}
+                          </span>
+                          <span className="text-[10px] font-semibold text-emerald-300 bg-emerald-500/15 border border-emerald-500/35 px-2 py-0.5 rounded">
+                            Sempre Ativa (não equipável)
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[11px] leading-snug text-slate-300">
+                          {FRANCIS_PASSIVE_META.summary}
+                        </p>
+                      </div>
+                    )}
+
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
                       {BIEL_SKILL_ORDER.map((skillId) => {
-                        const meta = getHeroSkillMeta(hud.character, skillId);
+                        const meta = getEffectiveHeroSkillMeta(
+                          hud.character,
+                          skillId,
+                          Boolean(hud.francisColossus?.active),
+                        );
                         const vis = getBielSkillVisual(skillId, hud.character);
                         const isUnlocked = unlockedSkills.includes(skillId);
                         const slotIdx = equippedSkills.indexOf(skillId);
@@ -3315,6 +3544,41 @@ export default function App() {
                     </div>
                   )}
 
+                  {hud.character === 'francis' && (
+                    <div className="rounded-xl bg-slate-900/90 border border-amber-500/45 p-3.5 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-sm font-bold text-white">
+                          <Mountain className="w-4 h-4 text-amber-400 shrink-0" />
+                          <span>{FRANCIS_PASSIVE_META.name}</span>
+                        </div>
+                        <span className="text-[11px] font-semibold text-emerald-300 bg-emerald-500/15 border border-emerald-500/35 px-2 py-0.5 rounded">
+                          {FRANCIS_PASSIVE_META.badge}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-300 leading-relaxed">
+                        {FRANCIS_PASSIVE_META.summary}
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
+                        {FRANCIS_PASSIVE_META.effects.map((eff) => (
+                          <div
+                            key={eff.key}
+                            className="rounded-lg bg-slate-950/85 border border-slate-800 px-2.5 py-1.5"
+                          >
+                            <div
+                              className="font-bold"
+                              style={{ color: eff.accentColor }}
+                            >
+                              {eff.title}
+                            </div>
+                            <p className="mt-0.5 text-[10px] text-slate-300 leading-snug">
+                              {eff.description}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   <div className="space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                       <span className="font-bold text-white">
@@ -3353,7 +3617,11 @@ export default function App() {
                           );
                         }
 
-                        const meta = getHeroSkillMeta(hud.character, skillId);
+                        const meta = getEffectiveHeroSkillMeta(
+                          hud.character,
+                          skillId,
+                          Boolean(hud.francisColossus?.active),
+                        );
                         const cd = hud.bielSkillCooldowns?.[skillId] ?? 0;
                         const maxCd =
                           hud.bielSkillMaxCooldowns?.[skillId] ??
@@ -3439,7 +3707,11 @@ export default function App() {
                           {BIEL_SKILL_ORDER.filter(
                             (id) => !equippedSkills.includes(id),
                           ).map((skillId) => {
-                            const meta = getHeroSkillMeta(hud.character, skillId);
+                            const meta = getEffectiveHeroSkillMeta(
+                              hud.character,
+                              skillId,
+                              Boolean(hud.francisColossus?.active),
+                            );
                             const vis = getBielSkillVisual(skillId, hud.character);
                             const isUnlocked =
                               unlockedSkills.includes(skillId);
@@ -3530,6 +3802,7 @@ export default function App() {
                 hud.bielSkillCooldowns ?? createInitialBielSkillCooldowns()
               }
               bielSkillRecast={hud.bielSkillRecast}
+              francisColossusActive={Boolean(hud.francisColossus?.active)}
               equippedBielSkills={equippedSkills}
               onUseBielSkill={(skill) => handleUseBielSkill(skill, true)}
               dashCooldown={hud.dashCooldown ?? 0}
@@ -3589,7 +3862,11 @@ export default function App() {
                     );
                   }
 
-                  const meta = getHeroSkillMeta(hud.character, skillId);
+                  const meta = getEffectiveHeroSkillMeta(
+                    hud.character,
+                    skillId,
+                    Boolean(hud.francisColossus?.active),
+                  );
                   const cd = hud.bielSkillCooldowns?.[skillId] ?? 0;
                   const recast = getBielRecastInfo(
                     skillId,

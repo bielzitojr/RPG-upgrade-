@@ -74,6 +74,7 @@ import {
 } from './pva/pvaWorldBuilder';
 import {
   applyBielRebirthPose,
+  applyFrancisRebirthPose,
   applyHeroDeathPose,
   getHeroDeathDuration,
   prepareCharacterOpacity,
@@ -83,6 +84,7 @@ import {
 import {
   BIEL_SKILL_META,
   MAX_EQUIPPED_SKILLS,
+  getEffectiveHeroSkillMeta,
   getHeroSkillMeta,
   sanitizeBielSkillCooldowns,
   sanitizeEquippedSkills,
@@ -91,8 +93,10 @@ import {
 import {
   CharacterRig,
   EnemyRig,
+  FrancisColossusRig,
   NpcRig,
   applyElyCombatAnimation,
+  applyFrancisColossusCombatAnimation,
   applyFrancisCombatAnimation,
   applyMartinsCombatAnimation,
   applyMixamoHeroCombatAnimation,
@@ -113,6 +117,8 @@ import {
   createEnemyMesh,
   createEnemyProjectileMesh,
   createEnemyTelegraphMesh,
+  createFrancisColossusMesh,
+  createFrancisSkillVfx,
   createGrassTuftGeometry,
   createMeleeEffectMesh,
   createNpcMesh,
@@ -201,6 +207,8 @@ import {
   EnemyProjectile,
   EnemyState,
   EnemyTelegraph,
+  FrancisAnimationShowcaseId,
+  FrancisColossusState,
   GameEvent,
   GameMode,
   GameSavePayload,
@@ -234,6 +242,11 @@ const _groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 const _aimPoint = new THREE.Vector3();
 const _tmpColor = new THREE.Color();
 const _fountainDummy = new THREE.Object3D();
+const _tmpVecA = new THREE.Vector3();
+const _tmpVecB = new THREE.Vector3();
+const _tmpVecC = new THREE.Vector3();
+const _tmpVecD = new THREE.Vector3();
+const _tmpVecE = new THREE.Vector3();
 
 interface MeleeSlashVfx {
   group: THREE.Group;
@@ -544,6 +557,8 @@ export class BielSceneController {
 
   private playerRig: CharacterRig;
   private localPlayerMotion: PlayerMotionState = createPlayerMotionState(0, 0);
+  private localColossusRig: FrancisColossusRig | null = null;
+  private localColossusMotion: PlayerMotionState = createPlayerMotionState(0, 0);
   private altarArrow: THREE.Group;
   private remotePlayerRigs = new Map<
     string,
@@ -553,6 +568,13 @@ export class BielSceneController {
       targetX: number;
       targetZ: number;
       targetYaw: number;
+      motion: PlayerMotionState;
+    }
+  >();
+  private remoteColossusRigs = new Map<
+    string,
+    {
+      rig: FrancisColossusRig;
       motion: PlayerMotionState;
     }
   >();
@@ -663,6 +685,16 @@ export class BielSceneController {
   private devBielAnimElapsed = 0;
   private devBielPreviewProps: THREE.Group | null = null;
   private devBielShowcaseState = { cycle: -1, fxStep: 0 };
+  private devFrancisAnim: FrancisAnimationShowcaseId | null = null;
+  private devFrancisAnimElapsed = 0;
+  private devFrancisPreviewProps: THREE.Group | null = null;
+  private devFrancisShowcaseState = { cycle: -1, fxStep: 0 };
+  private devColossusRig: FrancisColossusRig | null = null;
+  private devColossusMotion: PlayerMotionState = createPlayerMotionState(0, 0);
+  private colossusLinkBeams = new Map<string, THREE.Group>();
+  private colossusAwakenTimers = new Map<string, number>();
+  private cameraShakeTimer = 0;
+  private cameraShakeAmp = 0;
   private vfxEngine!: VfxEngine;
   private localDashGhostAccum = 0;
   private dyingEnemies: DyingEnemyEntry[] = [];
@@ -972,6 +1004,15 @@ export class BielSceneController {
     this.enemyPortalFoldTimers.clear();
     this.devBielAnim = null;
     this.clearDevBielShowcaseProps();
+    this.devFrancisAnim = null;
+    this.clearDevFrancisShowcaseProps();
+    for (const beam of this.colossusLinkBeams.values()) {
+      this.combatGroup.remove(beam);
+    }
+    this.colossusLinkBeams.clear();
+    this.colossusAwakenTimers.clear();
+    this.cameraShakeTimer = 0;
+    this.cameraShakeAmp = 0;
 
     this.vfxEngine.clear();
 
@@ -988,6 +1029,15 @@ export class BielSceneController {
     this.paused = false;
     this.playerRig.group.visible = true;
     this.playerRig.bodyGroup.scale.set(1, 1, 1);
+    if (this.localColossusRig) {
+      this.combatGroup.remove(this.localColossusRig.group);
+      this.localColossusRig = null;
+    }
+    this.localColossusMotion = createPlayerMotionState(0, 0);
+    for (const entry of this.remoteColossusRigs.values()) {
+      this.combatGroup.remove(entry.rig.group);
+    }
+    this.remoteColossusRigs.clear();
   }
 
   public startSoloSession(character: CharacterId = 'biel'): void {
@@ -1145,6 +1195,10 @@ export class BielSceneController {
       this.combatGroup.remove(entry.rig.group);
     }
     this.remotePlayerRigs.clear();
+    for (const entry of this.remoteColossusRigs.values()) {
+      this.combatGroup.remove(entry.rig.group);
+    }
+    this.remoteColossusRigs.clear();
   }
 
   private buildRemoteHudSnapshot(
@@ -1202,6 +1256,23 @@ export class BielSceneController {
 
     const unlockedSkills = sanitizeUnlockedSkills(me.unlockedSkills);
     const equippedSkills = sanitizeEquippedSkills(me.equippedSkills, unlockedSkills);
+
+    const francisColossusActive =
+      me.character === 'francis' && Boolean(me.francisColossus?.active);
+    const activeCooldowns = francisColossusActive
+      ? {
+          bolaDeFogo: Number(
+            (me.francisColossus?.skillCooldowns?.bolaDeFogo ?? 0).toFixed(1),
+          ),
+          estacaDeGelo: Number(
+            (me.francisColossus?.skillCooldowns?.estacaDeGelo ?? 0).toFixed(1),
+          ),
+          laminaDeAgua: Number(
+            (me.francisColossus?.skillCooldowns?.laminaDeAgua ?? 0).toFixed(1),
+          ),
+          chuvaDePedras: 0,
+        }
+      : sanitizeBielSkillCooldowns(me.bielSkillCooldowns);
 
     return {
       character: me.character,
@@ -1272,16 +1343,34 @@ export class BielSceneController {
       })),
       inSewer: Boolean(me.inSewer),
       nearChest,
-      bielSkillCooldowns: sanitizeBielSkillCooldowns(me.bielSkillCooldowns),
+      bielSkillCooldowns: activeCooldowns,
       bielSkillMaxCooldowns: {
         bolaDeFogo: Number(
-          (getHeroSkillMeta(me.character, 'bolaDeFogo').cooldown * cdrScale).toFixed(1),
+          (
+            getEffectiveHeroSkillMeta(
+              me.character,
+              'bolaDeFogo',
+              francisColossusActive,
+            ).cooldown * cdrScale
+          ).toFixed(1),
         ),
         estacaDeGelo: Number(
-          (getHeroSkillMeta(me.character, 'estacaDeGelo').cooldown * cdrScale).toFixed(1),
+          (
+            getEffectiveHeroSkillMeta(
+              me.character,
+              'estacaDeGelo',
+              francisColossusActive,
+            ).cooldown * cdrScale
+          ).toFixed(1),
         ),
         laminaDeAgua: Number(
-          (getHeroSkillMeta(me.character, 'laminaDeAgua').cooldown * cdrScale).toFixed(1),
+          (
+            getEffectiveHeroSkillMeta(
+              me.character,
+              'laminaDeAgua',
+              francisColossusActive,
+            ).cooldown * cdrScale
+          ).toFixed(1),
         ),
         chuvaDePedras: Number(
           (getHeroSkillMeta(me.character, 'chuvaDePedras').cooldown * cdrScale).toFixed(1),
@@ -1294,6 +1383,19 @@ export class BielSceneController {
       totalKills: me.totalKills,
       upgradeCosts: buildUpgradeCosts(cleanUpgrades),
       mode: 'crossplay',
+      francisGraniteStacks: me.francisGraniteStacks ?? 0,
+      francisMountainSkinTimer: Number((me.francisMountainSkinTimer ?? 0).toFixed(1)),
+      francisMountainShield: Math.ceil(me.francisMountainShield ?? 0),
+      francisExhaustionTimer: Number((me.francisExhaustionTimer ?? 0).toFixed(1)),
+      francisColossus: me.francisColossus?.active
+        ? {
+            ...me.francisColossus,
+            hp: Math.max(0, Math.ceil(me.francisColossus.hp)),
+            maxHp: Math.ceil(me.francisColossus.maxHp),
+            shield: Math.ceil(me.francisColossus.shield ?? 0),
+            timer: Number(Math.max(0, me.francisColossus.timer).toFixed(1)),
+          }
+        : null,
       quests: sanitizeQuestMap(me.quests),
       nearNpc: (() => {
         if (me.inSewer) return null;
@@ -3692,6 +3794,7 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
       dayNight,
       pvaDebug,
       devBielAnim: this.mode === 'devtest' ? this.devBielAnim : null,
+      devFrancisAnim: this.mode === 'devtest' ? this.devFrancisAnim : null,
     });
   }
 
@@ -3731,6 +3834,37 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
     };
   }
 
+  private getActiveCombatCoords(): { x: number; z: number; yaw: number } {
+    if (this.mode === 'crossplay' && this.remoteState) {
+      const me = this.remoteState.players.find(
+        (p) => p.id === this.remoteLocalPlayerId,
+      );
+      if (me?.character === 'francis' && me.francisColossus?.active) {
+        return {
+          x: me.francisColossus.x,
+          z: me.francisColossus.z,
+          yaw: me.francisColossus.yaw,
+        };
+      }
+      if (me) return { x: me.x, z: me.z, yaw: me.yaw };
+    }
+    if (
+      this.world.biel.character === 'francis' &&
+      this.world.biel.francisColossus?.active
+    ) {
+      return {
+        x: this.world.biel.francisColossus.x,
+        z: this.world.biel.francisColossus.z,
+        yaw: this.world.biel.francisColossus.yaw,
+      };
+    }
+    return {
+      x: this.world.biel.x,
+      z: this.world.biel.z,
+      yaw: this.world.biel.yaw,
+    };
+  }
+
   private dispatchAttack(dx: number, dz: number): void {
     if (this.activeInterior) return;
     if (this.mode === 'crossplay' && this.crossplayClient) {
@@ -3760,7 +3894,7 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
     if (this.keys['KeyD'] || this.keys['ArrowRight']) dx += 1;
 
     if (Math.hypot(dx, dz) < 0.05) {
-      const coords = this.getLocalCoords();
+      const coords = this.getActiveCombatCoords();
       if (this.hasPointerAim) {
         _raycaster.setFromCamera(_mouse, this.camera);
         if (_raycaster.ray.intersectPlane(_groundPlane, _aimPoint)) {
@@ -3807,7 +3941,7 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
   public castOrbFromInput(): void {
     if (!this.playing || this.paused || this.localDeathCamTimer > 0) return;
     if (this.activeInterior) return;
-    const coords = this.getLocalCoords();
+    const coords = this.getActiveCombatCoords();
 
     if (this.hasPointerAim) {
       _raycaster.setFromCamera(_mouse, this.camera);
@@ -3829,7 +3963,7 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
     if (!this.playing || this.paused || this.localDeathCamTimer > 0) return;
     if (this.activeInterior) return;
     soundEngine.unlock();
-    const coords = this.getLocalCoords();
+    const coords = this.getActiveCombatCoords();
     const enemies =
       this.mode === 'crossplay' && this.remoteState
         ? this.remoteState.enemies
@@ -3898,7 +4032,7 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
       return false;
     }
     soundEngine.unlock();
-    const coords = this.getLocalCoords();
+    const coords = this.getActiveCombatCoords();
 
     let dx = Math.sin(coords.yaw);
     let dz = Math.cos(coords.yaw);
@@ -3945,7 +4079,13 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
         (p) => p.id === this.remoteLocalPlayerId,
       );
       if (!me) return false;
-      const skillMeta = getHeroSkillMeta(me.character, skill);
+      const colossusActive =
+        me.character === 'francis' && Boolean(me.francisColossus?.active);
+      const skillMeta = getEffectiveHeroSkillMeta(
+        me.character,
+        skill,
+        colossusActive,
+      );
       const unlocked = sanitizeUnlockedSkills(me.unlockedSkills);
       const equipped = sanitizeEquippedSkills(me.equippedSkills, unlocked);
       if (!unlocked.includes(skill)) {
@@ -3962,14 +4102,20 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
         );
         return false;
       }
-      const cd = me.bielSkillCooldowns?.[skill] ?? 0;
+      const cd =
+        colossusActive && skill !== 'chuvaDePedras'
+          ? me.francisColossus?.skillCooldowns?.[skill] ?? 0
+          : me.bielSkillCooldowns?.[skill] ?? 0;
       const recast = me.bielSkillRecast;
       const canRecast =
-        me.character === 'biel' &&
-        Boolean(recast) &&
-        ((skill === 'bolaDeFogo' && recast!.seedActive) ||
-          (skill === 'estacaDeGelo' && recast!.portalAwaitingB) ||
-          (skill === 'laminaDeAgua' && recast!.temporalActive));
+        (me.character === 'biel' &&
+          Boolean(recast) &&
+          ((skill === 'bolaDeFogo' && recast!.seedActive) ||
+            (skill === 'estacaDeGelo' && recast!.portalAwaitingB) ||
+            (skill === 'laminaDeAgua' && recast!.temporalActive))) ||
+        (me.character === 'francis' &&
+          Boolean(recast?.francisColossusActive) &&
+          skill === 'chuvaDePedras');
       if (cd > 0 && !canRecast) {
         this.callbacks.onNotification(
           `${skillMeta.name} em recarga (${cd.toFixed(1)}s).`,
@@ -3981,7 +4127,14 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
       return true;
     }
 
-    const skillMeta = getHeroSkillMeta(this.world.biel.character, skill);
+    const colossusActive =
+      this.world.biel.character === 'francis' &&
+      Boolean(this.world.biel.francisColossus?.active);
+    const skillMeta = getEffectiveHeroSkillMeta(
+      this.world.biel.character,
+      skill,
+      colossusActive,
+    );
     const unlocked = sanitizeUnlockedSkills(this.world.biel.unlockedSkills);
     const equipped = sanitizeEquippedSkills(this.world.biel.equippedSkills, unlocked);
     if (!unlocked.includes(skill)) {
@@ -4003,7 +4156,10 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
       this.handleEvents(this.world.events);
       this.emitHud(this.world.getHudSnapshot());
     } else {
-      const cd = this.world.biel.bielSkillCooldowns?.[skill] ?? 0;
+      const cd =
+        colossusActive && skill !== 'chuvaDePedras'
+          ? this.world.biel.francisColossus?.skillCooldowns?.[skill] ?? 0
+          : this.world.biel.bielSkillCooldowns?.[skill] ?? 0;
       this.callbacks.onNotification(
         `${skillMeta.name} em recarga (${cd.toFixed(1)}s).`,
         'warn',
@@ -4398,6 +4554,10 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
       this.devBielAnim = null;
       this.clearDevBielShowcaseProps();
     }
+    if (character !== 'francis' && this.devFrancisAnim !== null) {
+      this.devFrancisAnim = null;
+      this.clearDevFrancisShowcaseProps();
+    }
     soundEngine.unlock();
     this.rebuildLocalRig(character);
     this.playerRig.group.rotation.y = this.world.biel.yaw;
@@ -4452,6 +4612,11 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
       this.localPlayerMotion.skillVariant = null;
       this.emitHud(this.world.getHudSnapshot());
       return;
+    }
+
+    if (this.devFrancisAnim !== null) {
+      this.devFrancisAnim = null;
+      this.clearDevFrancisShowcaseProps();
     }
 
     if (this.world.biel.character !== 'biel') {
@@ -5017,6 +5182,675 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
         this.vfxEngine.emitRisingSpiral(bx, 0.2, bz, 0xfbbf24, 16, 0.9);
       }
       const alpha = applyBielRebirthPose(this.playerRig, p, t);
+      setCharacterDeathOpacity(this.playerRig, alpha);
+    }
+  }
+
+  private clearDevFrancisShowcaseProps(): void {
+    if (this.devFrancisPreviewProps) {
+      this.combatGroup.remove(this.devFrancisPreviewProps);
+      this.devFrancisPreviewProps.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const m = obj as THREE.Mesh;
+          if (!m.geometry?.userData?.__sharedGlbAsset) {
+            m.geometry?.dispose();
+          }
+          const mats = Array.isArray(m.material) ? m.material : [m.material];
+          for (const mat of mats) {
+            mat?.dispose();
+          }
+        }
+      });
+      this.devFrancisPreviewProps = null;
+    }
+    if (this.devColossusRig) {
+      this.combatGroup.remove(this.devColossusRig.group);
+      this.devColossusRig.group.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const m = obj as THREE.Mesh;
+          if (!m.geometry?.userData?.__sharedGlbAsset) {
+            m.geometry?.dispose();
+          }
+          const mats = Array.isArray(m.material) ? m.material : [m.material];
+          for (const mat of mats) {
+            mat?.dispose();
+          }
+        }
+      });
+      this.devColossusRig = null;
+    }
+    const devBeam = this.colossusLinkBeams.get('dev_preview');
+    if (devBeam) {
+      this.combatGroup.remove(devBeam);
+      this.colossusLinkBeams.delete('dev_preview');
+    }
+  }
+
+  public triggerDevFrancisAnimation(animId: FrancisAnimationShowcaseId | null): void {
+    if (this.mode !== 'devtest') return;
+    if (animId === null || this.devFrancisAnim === animId) {
+      this.devFrancisAnim = null;
+      this.devFrancisAnimElapsed = 0;
+      this.devFrancisShowcaseState.cycle = -1;
+      this.devFrancisShowcaseState.fxStep = 0;
+      this.clearDevFrancisShowcaseProps();
+      this.playerRig.bodyGroup.scale.set(1, 1, 1);
+      this.playerRig.group.visible = true;
+      restoreCharacterOpacity(this.playerRig);
+      this.localPlayerMotion.attackAnim = 0;
+      this.localPlayerMotion.skillAnimTimer = 0;
+      this.localPlayerMotion.skillAnimKind = null;
+      this.localPlayerMotion.skillVariant = null;
+      this.emitHud(this.world.getHudSnapshot());
+      return;
+    }
+
+    if (this.devBielAnim !== null) {
+      this.devBielAnim = null;
+      this.clearDevBielShowcaseProps();
+    }
+
+    if (this.world.biel.character !== 'francis') {
+      this.switchDevCharacter('francis');
+    }
+
+    this.devFrancisAnim = animId;
+    this.devFrancisAnimElapsed = 0;
+    this.devFrancisShowcaseState.cycle = -1;
+    this.devFrancisShowcaseState.fxStep = 0;
+    this.clearDevFrancisShowcaseProps();
+    this.playerRig.bodyGroup.scale.set(1, 1, 1);
+    this.playerRig.group.visible = true;
+    prepareCharacterOpacity(this.playerRig);
+    restoreCharacterOpacity(this.playerRig);
+
+    const props = new THREE.Group();
+    if (animId === 'retorno') {
+      const plat = createFrancisSkillVfx('returnPlatform');
+      plat.name = 'previewReturnPlatform';
+      props.add(plat);
+    } else if (animId === 'dancar') {
+      props.add(createFrancisSkillVfx('francisDanceNotes'));
+    } else if (animId === 'atordoado' || animId === 'col_atordoado') {
+      const stun = createFrancisSkillVfx('francisStunOrbit');
+      if (animId === 'col_atordoado') {
+        stun.position.y = 1.15;
+        stun.scale.setScalar(1.45);
+      }
+      props.add(stun);
+    } else if (animId === 'enraizado') {
+      props.add(createFrancisSkillVfx('francisRootBind'));
+    } else if (animId === 'suprimido') {
+      props.add(createFrancisSkillVfx('francisSuppressChains'));
+    } else if (animId === 'renascer') {
+      props.add(createFrancisSkillVfx('francisRebirthStones'));
+    } else if (animId === 'col_enraizado') {
+      props.add(createFrancisSkillVfx('colossusRoots'));
+    } else if (animId === 'col_suprimido') {
+      props.add(createFrancisSkillVfx('colossusChains'));
+    } else if (animId === 'col_morte') {
+      const blocks = createFrancisSkillVfx('colossusDeathBlocks');
+      blocks.name = 'colossusDeathBlocks';
+      blocks.visible = false;
+      props.add(blocks);
+    }
+
+    if (animId === 'r_colosso' || animId.startsWith('col_')) {
+      const colRig = createFrancisColossusMesh(this.shadowTex);
+      colRig.group.userData.ppCategory = 'actor';
+      colRig.hpBarGroup.visible = false;
+      this.combatGroup.add(colRig.group);
+      this.devColossusRig = colRig;
+      this.devColossusMotion = createPlayerMotionState(0, 0, 0);
+    }
+
+    if (props.children.length > 0) {
+      this.devFrancisPreviewProps = props;
+      this.combatGroup.add(props);
+    }
+
+    this.emitHud(this.world.getHudSnapshot());
+  }
+
+  private updateDevFrancisShowcase(dt: number): void {
+    const id = this.devFrancisAnim;
+    const fp = this.playerRig.francisParts;
+    if (!id || !fp || !fp.loaded) return;
+
+    this.devFrancisAnimElapsed += dt;
+    const t = this.devFrancisAnimElapsed;
+    const bx = this.playerRig.group.position.x;
+    const bz = this.playerRig.group.position.z;
+    const yaw = this.playerRig.group.rotation.y;
+    const fwdX = Math.sin(yaw);
+    const fwdZ = Math.cos(yaw);
+    const rightX = Math.cos(yaw);
+    const rightZ = -Math.sin(yaw);
+
+    this.playerRig.auraRing.rotation.z = this.elapsed * 0.85;
+    this.playerRig.bodyGroup.position.set(0, 0, 0);
+    this.playerRig.bodyGroup.scale.set(1, 1, 1);
+
+    const spawnFx = (
+      group: THREE.Group,
+      wx: number,
+      wz: number,
+      rotY: number,
+      life: number,
+      s0 = 0.65,
+      s1 = 1.2,
+    ) => {
+      group.position.set(wx, 0, wz);
+      group.rotation.y = rotY;
+      this.combatGroup.add(group);
+      this.meleeVfx.push({ group, life, maxLife: life, startScale: s0, endScale: s1 });
+    };
+
+    const st = this.devFrancisShowcaseState;
+    const nextCycle = (dur: number): number => {
+      const cyc = Math.floor(t / dur);
+      if (cyc !== st.cycle) {
+        st.cycle = cyc;
+        st.fxStep = 0;
+      }
+      return t % dur;
+    };
+
+    const isColossusExclusive = id.startsWith('col_');
+    if (isColossusExclusive && this.devColossusRig) {
+      const col = this.devColossusRig;
+      col.group.position.set(bx, 0, bz);
+      col.group.rotation.y = yaw;
+      col.auraRing.rotation.z = this.elapsed * 0.85;
+      if (this.devFrancisPreviewProps) {
+        this.devFrancisPreviewProps.position.set(bx, 0, bz);
+        this.devFrancisPreviewProps.rotation.y = yaw;
+      }
+      // Francis fica ligeiramente atrás canalizando com o vínculo luminoso
+      this.playerRig.group.visible = false;
+
+      if (id === 'col_caminhar') {
+        const lt = nextCycle(0.76);
+        if (lt >= 0.32 && st.fxStep === 0) {
+          st.fxStep = 1;
+          this.vfxEngine.emitPuff(bx, 0.12, bz, 0xa8a29e, 0.52, 1.18, 0.38);
+          this.cameraShakeTimer = 0.12;
+          this.cameraShakeAmp = 0.05;
+        }
+        applyFrancisColossusCombatAnimation(col.parts, {
+          elapsed: this.elapsed,
+          walkPhase: t * 3.8,
+          runBlend: 0.55,
+          turnLean: 0,
+          attackProgress: null,
+          comboStep: 0,
+          colossusStateOverride: 'col_caminhar',
+        });
+      } else if (id === 'col_correr') {
+        const lt = nextCycle(0.42);
+        if (lt >= 0.16 && st.fxStep === 0) {
+          st.fxStep = 1;
+          this.vfxEngine.emitPuff(bx, 0.14, bz, 0x78716c, 0.65, 1.45, 0.34);
+          this.vfxEngine.emitShockwave(bx, bz, 0xd97706, 1.85, 0.24);
+          this.cameraShakeTimer = 0.14;
+          this.cameraShakeAmp = 0.09;
+        }
+        applyFrancisColossusCombatAnimation(col.parts, {
+          elapsed: this.elapsed,
+          walkPhase: t * 6.8,
+          runBlend: 1,
+          turnLean: 0,
+          attackProgress: null,
+          comboStep: 0,
+          colossusStateOverride: 'col_correr',
+        });
+      } else if (id === 'col_ataque') {
+        const lt = nextCycle(1.15);
+        const attP = lt < 0.78 ? lt / 0.78 : null;
+        if (lt >= 0.38 && st.fxStep === 0) {
+          st.fxStep = 1;
+          const hitX = bx + fwdX * 2.1;
+          const hitZ = bz + fwdZ * 2.1;
+          spawnFx(
+            createMeleeEffectMesh('colossusSmash', { comboStep: (st.cycle % 2) + 1, reach: 3.4 }),
+            hitX,
+            hitZ,
+            yaw,
+            0.34,
+            0.8,
+            1.32,
+          );
+          this.spawnBurst(hitX, 1.0, hitZ, 0xfbbf24, 14);
+        }
+        applyFrancisColossusCombatAnimation(col.parts, {
+          elapsed: this.elapsed,
+          walkPhase: 0,
+          runBlend: 0,
+          turnLean: 0,
+          attackProgress: attP,
+          comboStep: st.cycle % 2,
+        });
+      } else if (id === 'col_q') {
+        const lt = nextCycle(1.5);
+        const skP = lt < 0.85 ? lt / 0.85 : null;
+        if (lt >= 0.48 && st.fxStep === 0) {
+          st.fxStep = 1;
+          const hitX = bx + fwdX * 2.0;
+          const hitZ = bz + fwdZ * 2.0;
+          spawnFx(createFrancisSkillVfx('colossusQuake', 4.6), hitX, hitZ, yaw, 0.48, 0.45, 1.15);
+          this.vfxEngine.emitShockwave(hitX, hitZ, 0xf59e0b, 4.8, 0.44);
+          this.spawnBurst(hitX, 0.9, hitZ, 0xfbbf24, 24);
+          this.cameraShakeTimer = 0.28;
+          this.cameraShakeAmp = 0.18;
+        }
+        applyFrancisColossusCombatAnimation(col.parts, {
+          elapsed: this.elapsed,
+          walkPhase: 0,
+          runBlend: 0,
+          turnLean: 0,
+          attackProgress: null,
+          comboStep: 0,
+          skillKind: skP !== null ? 'bolaDeFogo' : null,
+          skillProgress: skP,
+        });
+      } else if (id === 'col_w') {
+        const lt = nextCycle(2.2);
+        const skP = lt < 0.5 ? lt / 0.5 : 1;
+        col.fortressDome.visible = lt >= 0.28;
+        col.fortressDome.rotation.y = this.elapsed * 1.25;
+        if (lt >= 0.28 && st.fxStep === 0) {
+          st.fxStep = 1;
+          spawnFx(createFrancisSkillVfx('colossusFortress', 3.4), bx, bz, yaw, 0.48, 0.55, 1.15);
+          this.vfxEngine.emitShockwave(bx, bz, 0xfbbf24, 3.6, 0.38);
+        }
+        applyFrancisColossusCombatAnimation(col.parts, {
+          elapsed: this.elapsed,
+          walkPhase: 0,
+          runBlend: 0,
+          turnLean: 0,
+          attackProgress: null,
+          comboStep: 0,
+          skillKind: lt < 0.5 ? 'estacaDeGelo' : null,
+          skillProgress: lt < 0.5 ? skP : null,
+          fortalezaActive: lt >= 0.5,
+        });
+      } else if (id === 'col_e') {
+        const lt = nextCycle(1.4);
+        const skP = lt < 0.8 ? lt / 0.8 : null;
+        if (Math.floor(lt * 6) > st.fxStep && lt < 0.72) {
+          st.fxStep = Math.floor(lt * 6);
+          this.vfxEngine.emitPuff(bx - fwdX * 0.4, 0.15, bz - fwdZ * 0.4, 0x78716c, 0.55, 1.35, 0.32);
+          spawnFx(createFrancisSkillVfx('tectonicGroundCrack'), bx, bz, yaw, 0.45, 0.85, 1.2);
+          this.cameraShakeTimer = 0.14;
+          this.cameraShakeAmp = 0.11;
+        }
+        applyFrancisColossusCombatAnimation(col.parts, {
+          elapsed: this.elapsed,
+          walkPhase: t * 5.2,
+          runBlend: 0.9,
+          turnLean: 0,
+          attackProgress: null,
+          comboStep: 0,
+          skillKind: skP !== null ? 'laminaDeAgua' : null,
+          skillProgress: skP,
+        });
+      } else if (id === 'col_atordoado') {
+        if (this.devFrancisPreviewProps) {
+          this.devFrancisPreviewProps.rotation.y = yaw + t * 3.0;
+        }
+        applyFrancisColossusCombatAnimation(col.parts, {
+          elapsed: t,
+          walkPhase: 0,
+          runBlend: 0,
+          turnLean: 0,
+          attackProgress: null,
+          comboStep: 0,
+          colossusStateOverride: 'col_atordoado',
+        });
+      } else if (id === 'col_enraizado') {
+        applyFrancisColossusCombatAnimation(col.parts, {
+          elapsed: t,
+          walkPhase: 0,
+          runBlend: 0,
+          turnLean: 0,
+          attackProgress: null,
+          comboStep: 0,
+          colossusStateOverride: 'col_enraizado',
+        });
+      } else if (id === 'col_suprimido') {
+        applyFrancisColossusCombatAnimation(col.parts, {
+          elapsed: t,
+          walkPhase: 0,
+          runBlend: 0,
+          turnLean: 0,
+          attackProgress: null,
+          comboStep: 0,
+          colossusStateOverride: 'col_suprimido',
+        });
+      } else if (id === 'col_morte') {
+        const lt = nextCycle(2.4);
+        const blocks = this.devFrancisPreviewProps?.getObjectByName('colossusDeathBlocks');
+        if (blocks) blocks.visible = lt >= 1.1;
+        if (lt >= 1.05 && st.fxStep === 0) {
+          st.fxStep = 1;
+          this.vfxEngine.emitShockwave(bx, bz, 0x78716c, 4.2, 0.45);
+          this.spawnBurst(bx, 1.0, bz, 0x78716c, 22);
+          this.spawnBurst(bx, 1.2, bz, 0xf59e0b, 10);
+          this.cameraShakeTimer = 0.28;
+          this.cameraShakeAmp = 0.16;
+        }
+        applyFrancisColossusCombatAnimation(col.parts, {
+          elapsed: lt,
+          walkPhase: 0,
+          runBlend: 0,
+          turnLean: 0,
+          attackProgress: null,
+          comboStep: 0,
+          colossusStateOverride: 'col_morte',
+        });
+      }
+      return;
+    }
+
+    if (this.devFrancisPreviewProps) {
+      this.devFrancisPreviewProps.position.set(bx, 0, bz);
+      this.devFrancisPreviewProps.rotation.y = yaw;
+    }
+
+    if (id === 'caminhar') {
+      const lt = nextCycle(0.68);
+      if (lt >= 0.3 && st.fxStep === 0) {
+        st.fxStep = 1;
+        this.vfxEngine.emitPuff(bx, 0.08, bz, 0xa8a29e, 0.25, 0.58, 0.3);
+      }
+      applyFrancisCombatAnimation(fp, {
+        elapsed: this.elapsed,
+        walkPhase: t * 5.2,
+        runBlend: 0.45,
+        turnLean: 0,
+        breathPulse: Math.sin(t * 2),
+        attackProgress: null,
+        comboStep: 0,
+        isWalking: true,
+        francisStateOverride: 'caminhar',
+      });
+    } else if (id === 'correr') {
+      const lt = nextCycle(0.32);
+      if (lt >= 0.12 && st.fxStep === 0) {
+        st.fxStep = 1;
+        this.vfxEngine.emitPuff(bx - fwdX * 0.2, 0.08, bz - fwdZ * 0.2, 0xa8a29e, 0.36, 0.82, 0.3);
+      }
+      applyFrancisCombatAnimation(fp, {
+        elapsed: this.elapsed,
+        walkPhase: t * 9.8,
+        runBlend: 1,
+        turnLean: 0,
+        breathPulse: 0,
+        attackProgress: null,
+        comboStep: 0,
+        francisStateOverride: 'correr',
+      });
+    } else if (id === 'ataque') {
+      const lt = nextCycle(1.05);
+      const attP = lt < 0.72 ? lt / 0.72 : null;
+      if (lt >= 0.36 && st.fxStep === 0) {
+        st.fxStep = 1;
+        const hx = bx + fwdX * 1.45;
+        const hz = bz + fwdZ * 1.45;
+        spawnFx(
+          createMeleeEffectMesh('hammer', { comboStep: (st.cycle % 2) + 1, reach: 2.3 }),
+          bx,
+          bz,
+          yaw,
+          0.26,
+          0.95,
+          1.18,
+        );
+        this.spawnBurst(hx, 0.85, hz, 0x78716c, 9);
+        this.spawnBurst(hx, 0.9, hz, 0xfbbf24, 5);
+      }
+      applyFrancisCombatAnimation(fp, {
+        elapsed: this.elapsed,
+        walkPhase: 0,
+        runBlend: 0,
+        turnLean: 0,
+        breathPulse: Math.sin(t * 2.2),
+        attackProgress: attP,
+        comboStep: st.cycle % 2,
+      });
+    } else if (id === 'q_impacto') {
+      const lt = nextCycle(1.45);
+      const skP = lt < 0.78 ? lt / 0.78 : null;
+      if (lt >= 0.48 && st.fxStep === 0) {
+        st.fxStep = 1;
+        const ix = bx + fwdX * 1.65;
+        const iz = bz + fwdZ * 1.65;
+        spawnFx(createFrancisSkillVfx('seismicCone', 4.5), bx, bz, yaw, 0.5, 0.45, 1.08);
+        this.vfxEngine.emitShockwave(ix, iz, 0xf59e0b, 4.2, 0.4);
+        this.spawnBurst(ix, 0.75, iz, 0x78716c, 16);
+        this.spawnBurst(ix, 0.9, iz, 0xfbbf24, 12);
+        this.cameraShakeTimer = 0.24;
+        this.cameraShakeAmp = 0.14;
+      }
+      applyFrancisCombatAnimation(fp, {
+        elapsed: this.elapsed,
+        walkPhase: 0,
+        runBlend: 0,
+        turnLean: 0,
+        breathPulse: Math.sin(t * 2),
+        attackProgress: null,
+        comboStep: 0,
+        skillKind: skP !== null ? 'bolaDeFogo' : null,
+        skillProgress: skP,
+      });
+    } else if (id === 'w_pele') {
+      const lt = nextCycle(2.2);
+      const skP = lt < 0.55 ? lt / 0.55 : null;
+      if (lt >= 0.22 && st.fxStep === 0) {
+        st.fxStep = 1;
+        this.vfxEngine.emitShockwave(bx, bz, 0xfbbf24, 2.6, 0.35);
+        this.spawnBurst(bx, 1.25, bz, 0xfef08a, 14);
+      }
+      applyFrancisCombatAnimation(fp, {
+        elapsed: this.elapsed,
+        walkPhase: 0,
+        runBlend: 0,
+        turnLean: 0,
+        breathPulse: Math.sin(t * 2.2),
+        attackProgress: null,
+        comboStep: 0,
+        skillKind: skP !== null ? 'estacaDeGelo' : null,
+        skillProgress: skP,
+        mountainSkinActive: lt >= 0.5,
+      });
+    } else if (id === 'e_investida') {
+      const lt = nextCycle(1.35);
+      const skP = lt < 0.78 ? lt / 0.78 : null;
+      if (Math.floor(lt * 8) > st.fxStep && lt < 0.72) {
+        st.fxStep = Math.floor(lt * 8);
+        spawnFx(createFrancisSkillVfx('tectonicGroundCrack'), bx, bz, yaw, 0.4, 0.85, 1.05);
+        this.vfxEngine.emitPuff(bx - fwdX * 0.5, 0.12, bz - fwdZ * 0.5, 0x78716c, 0.42, 0.95, 0.26);
+      }
+      applyFrancisCombatAnimation(fp, {
+        elapsed: this.elapsed,
+        walkPhase: t * 8,
+        runBlend: 0.9,
+        turnLean: 0,
+        breathPulse: 0,
+        attackProgress: null,
+        comboStep: 0,
+        skillKind: skP !== null ? 'laminaDeAgua' : null,
+        skillProgress: skP,
+      });
+    } else if (id === 'r_colosso') {
+      const lt = nextCycle(4.2);
+      const col = this.devColossusRig;
+      if (col) {
+        const cx = bx + fwdX * 3.2;
+        const cz = bz + fwdZ * 3.2;
+        col.group.position.set(cx, 0, cz);
+        col.group.rotation.y = yaw;
+        col.auraRing.rotation.z = this.elapsed * 0.85;
+        const awakenP = lt < 1.15 ? 0 : lt < 2.65 ? (lt - 1.15) / 1.5 : 1;
+        col.group.visible = lt >= 1.15;
+        applyFrancisColossusCombatAnimation(col.parts, {
+          elapsed: this.elapsed,
+          walkPhase: 0,
+          runBlend: 0,
+          turnLean: 0,
+          attackProgress: null,
+          comboStep: 0,
+          awakenProgress: awakenP < 1 ? awakenP : null,
+        });
+        if (lt >= 1.15) {
+          this.updateColossusLinkBeam('dev_preview', this.playerRig, col, dt);
+        }
+      }
+      if (lt >= 0.4 && st.fxStep === 0) {
+        st.fxStep = 1;
+        this.vfxEngine.emitShockwave(bx, bz, 0xf59e0b, 2.8, 0.4);
+      }
+      if (lt >= 1.15 && st.fxStep === 1) {
+        st.fxStep = 2;
+        const cx = bx + fwdX * 3.2;
+        const cz = bz + fwdZ * 3.2;
+        spawnFx(createFrancisSkillVfx('colossusAwaken', 3.4), cx, cz, yaw, 0.72, 0.4, 1.2);
+        this.vfxEngine.emitShockwave(cx, cz, 0xfbbf24, 4.4, 0.52);
+        this.vfxEngine.emitRisingSpiral(cx, 0.2, cz, 0xf59e0b, 22, 1.6);
+        this.cameraShakeTimer = 0.45;
+        this.cameraShakeAmp = 0.2;
+      }
+      const castP = lt < 1.1 ? lt / 1.1 : null;
+      applyFrancisCombatAnimation(fp, {
+        elapsed: this.elapsed,
+        walkPhase: 0,
+        runBlend: 0,
+        turnLean: 0,
+        breathPulse: 0,
+        attackProgress: null,
+        comboStep: 0,
+        skillKind: castP !== null ? 'chuvaDePedras' : null,
+        skillProgress: castP,
+        francisChannelingColossus: lt >= 1.1,
+      });
+    } else if (id === 'retorno') {
+      const lt = nextCycle(3.2);
+      const p = lt / 3.2;
+      const slamIdx = Math.floor((p / 0.6) * 3);
+      if (p < 0.6 && ((p / 0.6) * 3) % 1 >= 0.55 && slamIdx >= st.fxStep && st.fxStep < 3) {
+        st.fxStep = slamIdx + 1;
+        this.vfxEngine.emitShockwave(bx, bz, 0xfbbf24, 2.2, 0.34);
+        this.spawnBurst(bx, 0.35, bz, 0xfef08a, 10);
+      }
+      const plat = this.devFrancisPreviewProps?.getObjectByName('previewReturnPlatform');
+      if (plat) {
+        const riseT = p >= 0.6 ? Math.max(0, (p - 0.6) / 0.4 - 0.25) / 0.75 : 0;
+        const slab = plat.getObjectByName('returnStoneSlab');
+        if (slab) {
+          slab.position.y = p >= 0.6 ? -0.14 + Math.pow(riseT, 1.3) * 1.18 : -0.14;
+        }
+      }
+      const fade = p >= 0.86 ? Math.max(0, 1 - (p - 0.86) / 0.14) : 1;
+      setCharacterDeathOpacity(this.playerRig, fade);
+      applyFrancisCombatAnimation(fp, {
+        elapsed: lt,
+        walkPhase: 0,
+        runBlend: 0,
+        turnLean: 0,
+        breathPulse: 0,
+        attackProgress: null,
+        comboStep: 0,
+        francisStateOverride: 'retorno',
+      });
+    } else if (id === 'dancar') {
+      if (this.devFrancisPreviewProps) {
+        this.devFrancisPreviewProps.rotation.y = yaw + t * 1.2;
+      }
+      applyFrancisCombatAnimation(fp, {
+        elapsed: t,
+        walkPhase: 0,
+        runBlend: 0,
+        turnLean: 0,
+        breathPulse: 0,
+        attackProgress: null,
+        comboStep: 0,
+        francisStateOverride: 'dancar',
+      });
+    } else if (id === 'atordoado') {
+      if (this.devFrancisPreviewProps) {
+        this.devFrancisPreviewProps.rotation.y = yaw + t * 3.4;
+      }
+      applyFrancisCombatAnimation(fp, {
+        elapsed: t,
+        walkPhase: 0,
+        runBlend: 0,
+        turnLean: 0,
+        breathPulse: 0,
+        attackProgress: null,
+        comboStep: 0,
+        francisStateOverride: 'atordoado',
+      });
+    } else if (id === 'enraizado') {
+      applyFrancisCombatAnimation(fp, {
+        elapsed: t,
+        walkPhase: 0,
+        runBlend: 0,
+        turnLean: 0,
+        breathPulse: 0,
+        attackProgress: null,
+        comboStep: 0,
+        francisStateOverride: 'enraizado',
+      });
+    } else if (id === 'suprimido') {
+      applyFrancisCombatAnimation(fp, {
+        elapsed: t,
+        walkPhase: 0,
+        runBlend: 0,
+        turnLean: 0,
+        breathPulse: 0,
+        attackProgress: null,
+        comboStep: 0,
+        francisStateOverride: 'suprimido',
+      });
+    } else if (id === 'morte') {
+      const lt = nextCycle(2.4);
+      const p = Math.min(1, lt / 1.65);
+      if (p >= 0.72 && st.fxStep === 0) {
+        st.fxStep = 1;
+        this.spawnBurst(bx, 0.45, bz, 0x78716c, 16);
+        this.spawnBurst(bx, 0.4, bz, 0x57534e, 12);
+      }
+      const fade = applyHeroDeathPose(this.playerRig, 'francis', p, dt);
+      setCharacterDeathOpacity(this.playerRig, lt >= 1.65 ? 0 : fade);
+    } else if (id === 'renascer') {
+      const lt = nextCycle(2.55);
+      const p = Math.min(1, lt / 2.25);
+      if (this.devFrancisPreviewProps) {
+        for (let i = 0; i < 10; i++) {
+          const stMesh = this.devFrancisPreviewProps.getObjectByName(`rebirthStone_${i}`);
+          if (stMesh) {
+            const gather = THREE.MathUtils.clamp(p / 0.55, 0, 1);
+            const a = (i / 10) * Math.PI * 2 + t * 2.5;
+            stMesh.visible = p < 0.72;
+            const r = THREE.MathUtils.lerp(1.25, 0.25, gather);
+            stMesh.position.set(
+              Math.cos(a) * r,
+              0.25 + ((i % 4) * 0.35 + Math.sin(t * 4 + i) * 0.14),
+              Math.sin(a) * r,
+            );
+          }
+        }
+      }
+      if (p >= 0.84 && st.fxStep === 0) {
+        st.fxStep = 1;
+        const sx = bx + fwdX * 1.1;
+        const sz = bz + fwdZ * 1.1;
+        this.vfxEngine.emitShockwave(sx, sz, 0xfbbf24, 3.0, 0.4);
+        this.spawnBurst(sx, 0.35, sz, 0x78716c, 14);
+        this.cameraShakeTimer = 0.2;
+        this.cameraShakeAmp = 0.12;
+      }
+      const alpha = applyFrancisRebirthPose(this.playerRig, p, t);
       setCharacterDeathOpacity(this.playerRig, alpha);
     }
   }
@@ -5868,6 +6702,12 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
               remoteEntry.motion.attackLocked = true;
             }
           }
+          if (ev.character === 'francis' && Boolean(ev.inSewer) === Boolean(this.activeSewer)) {
+            const hx = ev.x + Math.sin(ev.yaw) * 1.45;
+            const hz = ev.z + Math.cos(ev.yaw) * 1.45;
+            this.spawnBurst(hx, 0.72, hz, 0x78716c, 8);
+            this.spawnBurst(hx, 0.78, hz, 0xfbbf24, 4);
+          }
           break;
         }
         case 'HeroDash':
@@ -6018,6 +6858,17 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
                 startScale: 0.85,
                 endScale: 1.05,
               });
+            } else if (ev.character === 'francis') {
+              const stonePlat = createFrancisSkillVfx('returnPlatform');
+              stonePlat.position.set(ev.fromX, 0, ev.fromZ);
+              this.combatGroup.add(stonePlat);
+              this.meleeVfx.push({
+                group: stonePlat,
+                life: 0.65,
+                maxLife: 0.65,
+                startScale: 0.8,
+                endScale: 1.05,
+              });
             }
             this.vfxEngine.emitShockwave(ev.fromX, ev.fromZ, 0xfbbf24, 2.8, 0.42);
             this.vfxEngine.emitRisingSpiral(ev.fromX, 0.3, ev.fromZ, 0xfbbf24, 16, 1.0);
@@ -6065,16 +6916,36 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
           }
           break;
         case 'BielSkillCast': {
+          const isFrancisColossusSkill =
+            ev.character === 'francis' &&
+            ev.skill !== 'chuvaDePedras' &&
+            (isMine(ev.playerId)
+              ? Boolean(
+                  (this.mode === 'crossplay'
+                    ? this.remoteState?.players.find(
+                        (p) => p.id === this.remoteLocalPlayerId,
+                      )?.francisColossus
+                    : this.world.biel.francisColossus
+                  )?.active,
+                )
+              : Boolean(
+                  ev.playerId &&
+                    this.remoteState?.players.find((p) => p.id === ev.playerId)
+                      ?.francisColossus?.active,
+                ));
+
           if (isMine(ev.playerId)) {
-            soundEngine.playBielSkill(ev.skill, ev.character);
-            this.triggerBielSkillAnim(
-              this.localPlayerMotion,
-              ev.skill,
-              ev.variant ?? null,
-            );
+            if (!isFrancisColossusSkill) {
+              soundEngine.playBielSkill(ev.skill, ev.character);
+              this.triggerBielSkillAnim(
+                this.localPlayerMotion,
+                ev.skill,
+                ev.variant ?? null,
+              );
+            }
           } else if (ev.playerId) {
             const remoteEntry = this.remotePlayerRigs.get(ev.playerId);
-            if (remoteEntry) {
+            if (remoteEntry && !isFrancisColossusSkill) {
               this.triggerBielSkillAnim(
                 remoteEntry.motion,
                 ev.skill,
@@ -6130,13 +7001,261 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
               5.8,
             );
             this.spawnBurst(ev.x, 1.25, ev.z, castColor, 14);
-            if (ev.skill === 'chuvaDePedras' && !isBielHero) {
+            if (
+              ev.skill === 'chuvaDePedras' &&
+              !isBielHero &&
+              ev.character !== 'francis'
+            ) {
               const dur = ev.duration ?? 1.45;
               const circle = createBielSkillVfx('stoneRainCircle', ev.radius ?? 4.4);
               circle.position.set(ev.targetX, 0, ev.targetZ);
               this.combatGroup.add(circle);
               this.stoneCircles.push({ group: circle, life: dur + 0.25, maxLife: dur + 0.25 });
             }
+          }
+          break;
+        }
+        case 'FrancisGraniteBurst': {
+          if (isMine(ev.playerId)) {
+            soundEngine.playFrancisGraniteBurst();
+          }
+          if (Boolean(ev.inSewer) === Boolean(this.activeSewer)) {
+            const vfx = createFrancisSkillVfx('graniteBurst', 2.6);
+            vfx.position.set(ev.x, 0, ev.z);
+            this.combatGroup.add(vfx);
+            this.meleeVfx.push({
+              group: vfx,
+              life: 0.38,
+              maxLife: 0.38,
+              startScale: 0.55,
+              endScale: 1.22,
+            });
+            this.vfxEngine.emitShockwave(ev.x, ev.z, 0xfbbf24, 3.0, 0.34);
+            this.spawnBurst(ev.x, 1.0, ev.z, 0xfef08a, 16);
+            if (ev.heal > 0) {
+              this.spawnBurst(ev.x, 1.2, ev.z, 0x34d399, 10);
+            }
+          }
+          break;
+        }
+        case 'FrancisSeismicSlam': {
+          if (Boolean(ev.inSewer) === Boolean(this.activeSewer)) {
+            const cone = createFrancisSkillVfx('seismicCone', ev.reach);
+            cone.position.set(ev.x, 0, ev.z);
+            cone.rotation.y = ev.yaw;
+            this.combatGroup.add(cone);
+            this.meleeVfx.push({
+              group: cone,
+              life: 0.44,
+              maxLife: 0.44,
+              startScale: 0.45,
+              endScale: 1.08,
+            });
+            const impactX = ev.x + Math.sin(ev.yaw) * 2.2;
+            const impactZ = ev.z + Math.cos(ev.yaw) * 2.2;
+            this.vfxEngine.emitShockwave(impactX, impactZ, 0xf59e0b, ev.reach * 0.9, 0.38);
+            this.vfxEngine.emitDirectionalBurst(
+              impactX,
+              0.7,
+              impactZ,
+              ev.yaw,
+              0xfbbf24,
+              18,
+              0.9,
+              6.5,
+            );
+            this.spawnBurst(impactX, 0.75, impactZ, 0xb45309, 16);
+            this.cameraShakeTimer = 0.22;
+            this.cameraShakeAmp = 0.14;
+          }
+          break;
+        }
+        case 'FrancisMountainSkinShatter': {
+          if (isMine(ev.playerId)) {
+            soundEngine.playRockImpact();
+          }
+          if (Boolean(ev.inSewer) === Boolean(this.activeSewer)) {
+            const vfx = createFrancisSkillVfx('mountainShatter', ev.radius);
+            vfx.position.set(ev.x, 0, ev.z);
+            this.combatGroup.add(vfx);
+            this.meleeVfx.push({
+              group: vfx,
+              life: 0.4,
+              maxLife: 0.4,
+              startScale: 0.45,
+              endScale: 1.15,
+            });
+            this.vfxEngine.emitShockwave(ev.x, ev.z, 0xfbbf24, ev.radius * 1.1, 0.36);
+            this.spawnBurst(ev.x, 0.9, ev.z, 0xd97706, 18);
+          }
+          break;
+        }
+        case 'FrancisTectonicCrash': {
+          if (isMine(ev.playerId)) {
+            soundEngine.playFrancisTectonicCrash();
+          }
+          if (Boolean(ev.inSewer) === Boolean(this.activeSewer)) {
+            const vfx = createFrancisSkillVfx('tectonicCrash', ev.radius);
+            vfx.position.set(ev.x, 0, ev.z);
+            this.combatGroup.add(vfx);
+            this.meleeVfx.push({
+              group: vfx,
+              life: 0.42,
+              maxLife: 0.42,
+              startScale: 0.45,
+              endScale: 1.18,
+            });
+            this.vfxEngine.emitShockwave(
+              ev.x,
+              ev.z,
+              ev.wallHit ? 0xea580c : 0xf59e0b,
+              ev.radius * 1.15,
+              0.38,
+            );
+            this.spawnBurst(ev.x, 1.0, ev.z, 0xfbbf24, 20);
+          }
+          break;
+        }
+        case 'FrancisColossusAwaken': {
+          if (isMine(ev.playerId)) {
+            soundEngine.playFrancisColossusAwaken();
+          }
+          if (Boolean(ev.inSewer) === Boolean(this.activeSewer)) {
+            const vfx = createFrancisSkillVfx('colossusAwaken', 3.4);
+            vfx.position.set(ev.colossusX, 0, ev.colossusZ);
+            this.combatGroup.add(vfx);
+            this.meleeVfx.push({
+              group: vfx,
+              life: 0.56,
+              maxLife: 0.56,
+              startScale: 0.4,
+              endScale: 1.18,
+            });
+            this.vfxEngine.emitShockwave(ev.x, ev.z, 0xf59e0b, 2.8, 0.38);
+            this.vfxEngine.emitShockwave(ev.colossusX, ev.colossusZ, 0xfbbf24, 4.4, 0.52);
+            this.vfxEngine.emitRisingSpiral(ev.colossusX, 0.25, ev.colossusZ, 0xf59e0b, 22, 1.6);
+            this.spawnBurst(ev.colossusX, 1.2, ev.colossusZ, 0xfbbf24, 24);
+            const ownerId = ev.playerId || 'local';
+            this.colossusAwakenTimers.set(ownerId, 0);
+            this.cameraShakeTimer = 0.48;
+            this.cameraShakeAmp = 0.22;
+          }
+          break;
+        }
+        case 'FrancisColossusPunch': {
+          if (isMine(ev.playerId)) {
+            soundEngine.playFrancisColossusPunch(Boolean(ev.isQuake));
+          }
+          if (Boolean(ev.inSewer) === Boolean(this.activeSewer)) {
+            const radius = ev.radius ?? (ev.isQuake ? 4.8 : 3.8);
+            const vfx = ev.isQuake
+              ? createFrancisSkillVfx('colossusQuake', radius)
+              : createMeleeEffectMesh('colossusSmash', {
+                  comboStep: ev.comboStep ?? 1,
+                  reach: radius,
+                });
+            vfx.position.set(ev.x, 0, ev.z);
+            if (!ev.isQuake) {
+              vfx.rotation.y = ev.yaw;
+            }
+            this.combatGroup.add(vfx);
+            this.meleeVfx.push({
+              group: vfx,
+              life: ev.isQuake ? 0.46 : 0.28,
+              maxLife: ev.isQuake ? 0.46 : 0.28,
+              startScale: ev.isQuake ? 0.45 : 0.85,
+              endScale: ev.isQuake ? 1.15 : 1.35,
+            });
+            this.vfxEngine.emitShockwave(
+              ev.x,
+              ev.z,
+              ev.isQuake ? 0xf59e0b : 0xfbbf24,
+              ev.isQuake ? radius * 1.15 : 2.6,
+              ev.isQuake ? 0.42 : 0.26,
+            );
+            this.spawnBurst(ev.x, 1.0, ev.z, 0xfbbf24, ev.isQuake ? 24 : 12);
+            if (ev.isQuake) {
+              this.cameraShakeTimer = 0.28;
+              this.cameraShakeAmp = 0.17;
+            }
+          }
+          break;
+        }
+        case 'FrancisColossusFortress': {
+          if (isMine(ev.playerId)) {
+            soundEngine.playBielSkill('estacaDeGelo', 'francis');
+          }
+          if (Boolean(ev.inSewer) === Boolean(this.activeSewer)) {
+            const vfx = createFrancisSkillVfx('colossusFortress', ev.radius);
+            vfx.position.set(ev.x, 0, ev.z);
+            this.combatGroup.add(vfx);
+            this.meleeVfx.push({
+              group: vfx,
+              life: 0.44,
+              maxLife: 0.44,
+              startScale: 0.55,
+              endScale: 1.15,
+            });
+            this.vfxEngine.emitShockwave(ev.x, ev.z, 0xfbbf24, ev.radius * 1.1, 0.36);
+            this.spawnBurst(ev.x, 1.5, ev.z, 0xfef08a, 18);
+          }
+          break;
+        }
+        case 'FrancisColossusDash': {
+          if (isMine(ev.playerId)) {
+            soundEngine.playDash();
+          }
+          if (Boolean(ev.inSewer) === Boolean(this.activeSewer)) {
+            this.vfxEngine.emitDirectionalBurst(
+              ev.x,
+              1.1,
+              ev.z,
+              ev.yaw,
+              0xea580c,
+              14,
+              0.85,
+              6.2,
+            );
+            this.vfxEngine.emitShockwave(ev.x, ev.z, 0xf59e0b, 2.4, 0.3);
+          }
+          break;
+        }
+        case 'FrancisColossusQuake': {
+          if (isMine(ev.playerId)) {
+            soundEngine.playRockImpact();
+          }
+          if (Boolean(ev.inSewer) === Boolean(this.activeSewer)) {
+            const vfx = createFrancisSkillVfx('colossusQuake', ev.radius);
+            vfx.position.set(ev.x, 0, ev.z);
+            this.combatGroup.add(vfx);
+            this.meleeVfx.push({
+              group: vfx,
+              life: 0.42,
+              maxLife: 0.42,
+              startScale: 0.45,
+              endScale: 1.15,
+            });
+            this.vfxEngine.emitShockwave(ev.x, ev.z, 0xea580c, ev.radius * 1.15, 0.38);
+            this.spawnBurst(ev.x, 0.7, ev.z, 0xf59e0b, 18);
+          }
+          break;
+        }
+        case 'FrancisColossusReturn': {
+          if (isMine(ev.playerId)) {
+            soundEngine.playFrancisColossusReturn(Boolean(ev.exhausted));
+            if (ev.exhausted) {
+              this.callbacks.onNotification(
+                'O Colosso foi destruído! Francis entrou em Exaustão (6s).',
+                'warn',
+              );
+            }
+          }
+          if (Boolean(ev.inSewer) === Boolean(this.activeSewer)) {
+            const color = ev.exhausted ? 0xf43f5e : 0xfbbf24;
+            this.vfxEngine.emitShockwave(ev.fromX, ev.fromZ, color, 3.2, 0.42);
+            this.vfxEngine.emitShockwave(ev.toX, ev.toZ, 0xfbbf24, 2.6, 0.38);
+            this.spawnBurst(ev.fromX, 1.2, ev.fromZ, color, 20);
+            this.spawnBurst(ev.toX, 1.0, ev.toZ, 0xfbbf24, 16);
           }
           break;
         }
@@ -6736,6 +7855,8 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
     inputMovingFallback: boolean,
     dashTimer = 0,
     ownerKey = 'local',
+    francisChannelingColossus = false,
+    francisMountainSkinActive = false,
   ): void {
     const disp = Math.hypot(curX - st.lastX, curZ - st.lastZ);
     st.lastX = curX;
@@ -6818,6 +7939,12 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
       character === 'biel' &&
       (Boolean(this.activeInterior) || (runBlend > 0.08 && runBlend < 0.65));
 
+    const francisSlowWalk =
+      character === 'francis' &&
+      (Boolean(this.activeInterior) || (runBlend > 0.06 && runBlend <= 0.56));
+    const francisSprinting =
+      character === 'francis' && !francisSlowWalk && runBlend > 0.56;
+
     if (
       character === 'biel' &&
       bielSlowWalk &&
@@ -6826,6 +7953,44 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
     ) {
       st.footGlyphCooldown = 0.56;
       this.vfxEngine.emitPuff(curX, 0.08, curZ, 0x7dd3fc, 0.22, 0.58, 0.34);
+    } else if (
+      character === 'francis' &&
+      francisSprinting &&
+      st.footGlyphCooldown <= 0 &&
+      dt > 0
+    ) {
+      st.footGlyphCooldown = 0.26;
+      this.vfxEngine.emitPuff(curX, 0.08, curZ, 0xa8a29e, 0.36, 0.78, 0.28);
+    }
+
+    if (
+      character === 'francis' &&
+      st.skillAnimKind === 'laminaDeAgua' &&
+      st.skillAnimTimer > 0 &&
+      st.footGlyphCooldown <= 0 &&
+      dt > 0
+    ) {
+      st.footGlyphCooldown = 0.12;
+      const crack = createFrancisSkillVfx('tectonicGroundCrack');
+      crack.position.set(curX, 0, curZ);
+      crack.rotation.y = targetYaw;
+      this.combatGroup.add(crack);
+      this.meleeVfx.push({
+        group: crack,
+        life: 0.36,
+        maxLife: 0.36,
+        startScale: 0.85,
+        endScale: 1.08,
+      });
+      this.vfxEngine.emitPuff(
+        curX - Math.sin(targetYaw) * 0.45,
+        0.12,
+        curZ - Math.cos(targetYaw) * 0.45,
+        0x78716c,
+        0.42,
+        0.95,
+        0.26,
+      );
     }
 
     const activeBielAxiom =
@@ -6895,6 +8060,14 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
         dashProgress:
           dashTimer > 0 ? THREE.MathUtils.clamp(1 - dashTimer / 0.22, 0, 1) : null,
         hurtIntensity: pHurt,
+        skillKind: st.skillAnimTimer > 0 ? st.skillAnimKind : null,
+        skillProgress:
+          st.skillAnimTimer > 0 && st.skillAnimKind
+            ? 1 - st.skillAnimTimer / st.skillAnimDuration
+            : null,
+        francisChannelingColossus,
+        isWalking: francisSlowWalk,
+        mountainSkinActive: francisMountainSkinActive,
       });
     } else if (rig.mixamoHeroParts) {
       rig.bodyGroup.position.y = 0;
@@ -7150,8 +8323,9 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
           this.spawnBurst(wx, 1.05, wz, 0xfbbf24, 14);
           this.spawnBurst(wx, 0.95, wz, 0xfde68a, 8);
         } else if (character === 'francis') {
-          this.spawnBurst(wx, 1.05, wz, 0xf97316, 14);
-          this.spawnBurst(wx, 0.95, wz, 0x94a3b8, 8);
+          this.spawnBurst(wx, 1.05, wz, 0xf97316, 12);
+          this.spawnBurst(wx, 0.75, wz, 0x78716c, 16);
+          this.spawnBurst(wx, 0.55, wz, 0x57534e, 10);
         } else {
           const hex = CHARACTERS[character].primaryColor;
           this.spawnBurst(wx, 1.05, wz, hex, 14);
@@ -8309,7 +9483,23 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
         this.playerRig.group.position.set(px, 0, pz);
       }
 
+      const localColossus = isRemote
+        ? remoteMe?.francisColossus
+        : this.world.biel.francisColossus;
+      const localColossusActive =
+        localChar === 'francis' && Boolean(localColossus?.active);
+      const localMountainTimer = isRemote
+        ? (remoteMe?.francisMountainSkinTimer ?? 0)
+        : (this.world.biel.francisMountainSkinTimer ?? 0);
+
       const localDashTimer = !isRemote ? (this.world.biel.dashTimer ?? 0) : 0;
+      const localEffectiveYaw =
+        localColossusActive && localColossus && !this.activeInterior
+          ? Math.atan2(
+              localColossus.x - this.playerRig.group.position.x,
+              localColossus.z - this.playerRig.group.position.z,
+            )
+          : pYaw;
       if (this.mode === 'devtest' && this.devBielAnim && localChar === 'biel') {
         this.playerRig.group.rotation.y = dampAngle(
           this.playerRig.group.rotation.y,
@@ -8318,6 +9508,18 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
           dt,
         );
         this.updateDevBielShowcase(dt);
+      } else if (
+        this.mode === 'devtest' &&
+        this.devFrancisAnim &&
+        localChar === 'francis'
+      ) {
+        this.playerRig.group.rotation.y = dampAngle(
+          this.playerRig.group.rotation.y,
+          pYaw,
+          24,
+          dt,
+        );
+        this.updateDevFrancisShowcase(dt);
       } else {
         this.animatePlayerRig(
           this.playerRig,
@@ -8325,19 +9527,80 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
           localChar,
           this.playerRig.group.position.x,
           this.playerRig.group.position.z,
-          pYaw,
+          localEffectiveYaw,
           pCast,
           pHurt,
           dt,
           inputMoving,
           localDashTimer,
           isRemote ? this.remoteLocalPlayerId : 'local',
+          localColossusActive,
+          localMountainTimer > 0,
         );
       }
 
-      this.playerRig.group.visible = this.localDeathCamTimer <= 0;
-      this.playerRig.auraRing.visible = false;
+      this.playerRig.group.visible =
+        this.localDeathCamTimer <= 0 &&
+        !(
+          this.mode === 'devtest' &&
+          this.devFrancisAnim?.startsWith('col_')
+        );
+      if (localChar === 'francis' && localMountainTimer > 0 && !localColossusActive) {
+        this.playerRig.auraRing.visible = true;
+        (this.playerRig.auraRing.material as THREE.MeshBasicMaterial).color.setHex(0xf59e0b);
+        (this.playerRig.auraRing.material as THREE.MeshBasicMaterial).opacity =
+          0.52 + Math.sin(this.elapsed * 6.5) * 0.14;
+      } else {
+        this.playerRig.auraRing.visible = false;
+      }
       this.localDashGhostAccum = 0;
+
+      // Colosso remoto de Francis (local)
+      if (
+        localColossusActive &&
+        localColossus &&
+        Boolean(localColossus.inSewer) === Boolean(this.activeSewer) &&
+        this.localDeathCamTimer <= 0
+      ) {
+        if (!this.localColossusRig) {
+          this.localColossusRig = createFrancisColossusMesh(this.shadowTex);
+          this.localColossusRig.group.userData.ppCategory = 'actor';
+          this.localColossusRig.group.position.set(localColossus.x, 0, localColossus.z);
+          this.localColossusRig.group.rotation.y = localColossus.yaw;
+          this.combatGroup.add(this.localColossusRig.group);
+          this.localColossusMotion = createPlayerMotionState(
+            localColossus.x,
+            localColossus.z,
+            localColossus.yaw,
+          );
+        }
+        const localOwnerKey = isRemote ? this.remoteLocalPlayerId : 'local';
+        this.syncColossusRigVisual(
+          this.localColossusRig,
+          this.localColossusMotion,
+          localColossus,
+          dt,
+          isRemote,
+          localOwnerKey,
+        );
+        this.updateColossusLinkBeam(
+          localOwnerKey,
+          this.playerRig,
+          this.localColossusRig,
+          dt,
+        );
+      } else {
+        if (this.localColossusRig) {
+          this.combatGroup.remove(this.localColossusRig.group);
+          this.localColossusRig = null;
+        }
+        const localOwnerKey = isRemote ? this.remoteLocalPlayerId : 'local';
+        const oldBeam = this.colossusLinkBeams.get(localOwnerKey);
+        if (oldBeam) {
+          this.combatGroup.remove(oldBeam);
+          this.colossusLinkBeams.delete(localOwnerKey);
+        }
+      }
 
       // Seta dourada aponta para o ponto de retorno ativo (Altar da Clareira ou Santuário da Cidade)
       const activeReturnPoint: ReturnPoint =
@@ -8351,8 +9614,12 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
         activeReturnPoint === 'cidade' ? CITY_ALTAR_RADIUS : ALTAR_RADIUS;
 
       if (!this.activeSewer && this.playing && this.localDeathCamTimer <= 0) {
-        const curX = this.playerRig.group.position.x;
-        const curZ = this.playerRig.group.position.z;
+        const curX = this.localColossusRig
+          ? this.localColossusRig.group.position.x
+          : this.playerRig.group.position.x;
+        const curZ = this.localColossusRig
+          ? this.localColossusRig.group.position.z
+          : this.playerRig.group.position.z;
         const dxAltar = guideTarget.x - curX;
         const dzAltar = guideTarget.z - curZ;
         const distAltar = Math.hypot(dxAltar, dzAltar);
@@ -8374,8 +9641,14 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
       }
     }
 
+    if (this.activeInterior && this.localColossusRig) {
+      this.combatGroup.remove(this.localColossusRig.group);
+      this.localColossusRig = null;
+    }
+
     // Outros jogadores em Crossplay
     const activeRemoteIds = new Set<string>();
+    const activeRemoteColossusIds = new Set<string>();
     if (isRemote && this.remoteState) {
       let colorIdx = 0;
       for (const rp of this.remoteState.players as RemotePlayerState[]) {
@@ -8430,27 +9703,85 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
           );
         }
 
+        const rColossus = rp.francisColossus;
+        const rColossusActive =
+          rp.character === 'francis' && Boolean(rColossus?.active);
+        const rEffectiveYaw =
+          rColossusActive && rColossus && !this.activeInterior
+            ? Math.atan2(
+                rColossus.x - entry.rig.group.position.x,
+                rColossus.z - entry.rig.group.position.z,
+              )
+            : entry.targetYaw;
         this.animatePlayerRig(
           entry.rig,
           entry.motion,
           rp.character,
           entry.rig.group.position.x,
           entry.rig.group.position.z,
-          entry.targetYaw,
+          rEffectiveYaw,
           rp.castAnimTimer,
           rp.hurtFlash ?? 0,
           dt,
           false,
           0,
           rp.id,
+          rColossusActive,
+          (rp.francisMountainSkinTimer ?? 0) > 0,
         );
-        entry.rig.auraRing.visible = false;
+        if (
+          rp.character === 'francis' &&
+          (rp.francisMountainSkinTimer ?? 0) > 0 &&
+          !rColossusActive
+        ) {
+          entry.rig.auraRing.visible = true;
+          (entry.rig.auraRing.material as THREE.MeshBasicMaterial).color.setHex(0xf59e0b);
+          (entry.rig.auraRing.material as THREE.MeshBasicMaterial).opacity =
+            0.52 + Math.sin(this.elapsed * 6.5) * 0.14;
+        } else {
+          entry.rig.auraRing.visible = false;
+        }
+
+        if (
+          rColossusActive &&
+          rColossus &&
+          Boolean(rColossus.inSewer) === Boolean(this.activeSewer) &&
+          !this.activeInterior
+        ) {
+          activeRemoteColossusIds.add(rp.id);
+          let colEntry = this.remoteColossusRigs.get(rp.id);
+          if (!colEntry) {
+            const cRig = createFrancisColossusMesh(this.shadowTex);
+            cRig.group.userData.ppCategory = 'actor';
+            cRig.group.position.set(rColossus.x, 0, rColossus.z);
+            cRig.group.rotation.y = rColossus.yaw;
+            this.combatGroup.add(cRig.group);
+            colEntry = {
+              rig: cRig,
+              motion: createPlayerMotionState(rColossus.x, rColossus.z, rColossus.yaw),
+            };
+            this.remoteColossusRigs.set(rp.id, colEntry);
+          }
+          this.syncColossusRigVisual(colEntry.rig, colEntry.motion, rColossus, dt, true, rp.id);
+          this.updateColossusLinkBeam(rp.id, entry.rig, colEntry.rig, dt);
+        }
       }
     }
     for (const [id, entry] of this.remotePlayerRigs.entries()) {
       if (!activeRemoteIds.has(id)) {
         this.combatGroup.remove(entry.rig.group);
         this.remotePlayerRigs.delete(id);
+      }
+    }
+    for (const [id, entry] of this.remoteColossusRigs.entries()) {
+      if (!activeRemoteColossusIds.has(id)) {
+        this.combatGroup.remove(entry.rig.group);
+        this.remoteColossusRigs.delete(id);
+        const oldBeam = this.colossusLinkBeams.get(id);
+        if (oldBeam) {
+          this.combatGroup.remove(oldBeam);
+          this.colossusLinkBeams.delete(id);
+        }
       }
     }
 
@@ -10937,18 +12268,46 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
     const playerZone: ZoneId = remoteMe
       ? remoteMe.zone
       : getZoneFromCoords(px, pz);
+    const activeDevColossusFocus =
+      this.mode === 'devtest' &&
+      this.devColossusRig &&
+      this.devColossusRig.group.visible &&
+      (this.devFrancisAnim?.startsWith('col_') ||
+        (this.devFrancisAnim === 'r_colosso' && this.devFrancisAnimElapsed >= 1.25));
+    const activeFocusX =
+      this.localDeathCamTimer > 0
+        ? this.localDeathCamPos.x
+        : activeDevColossusFocus && this.devColossusRig
+          ? this.devColossusRig.group.position.x
+          : !this.activeInterior && this.localColossusRig
+            ? this.localColossusRig.group.position.x
+            : this.playerRig.group.position.x;
+    const activeFocusZ =
+      this.localDeathCamTimer > 0
+        ? this.localDeathCamPos.z
+        : activeDevColossusFocus && this.devColossusRig
+          ? this.devColossusRig.group.position.z
+          : !this.activeInterior && this.localColossusRig
+            ? this.localColossusRig.group.position.z
+            : this.playerRig.group.position.z;
+
     this.vfxEngine.update({
       dt,
       elapsed: this.elapsed,
       camera: this.camera,
-      focusX: px,
-      focusZ: pz,
+      focusX: activeFocusX,
+      focusZ: activeFocusZ,
       zone: playerZone,
       isNight: this.currentDayNightState.isNight,
       rainIntensity: this.currentDayNightState.rainIntensity,
       inSewer: Boolean(this.activeSewer),
       inInterior: Boolean(this.activeInterior),
     });
+
+    if (this.cameraShakeTimer > 0 && dt > 0) {
+      this.cameraShakeTimer = Math.max(0, this.cameraShakeTimer - dt);
+      if (this.cameraShakeTimer <= 0) this.cameraShakeAmp = 0;
+    }
 
     const damp = 1 - Math.exp(-8 * dt);
     if (!this.playing) {
@@ -10962,21 +12321,18 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
       _camLookAt.set(-5, 1.2, 2);
       this.camera.lookAt(_camLookAt);
     } else {
-      const focusX =
-        this.localDeathCamTimer > 0
-          ? this.localDeathCamPos.x
-          : this.playerRig.group.position.x;
-      const focusZ =
-        this.localDeathCamTimer > 0
-          ? this.localDeathCamPos.z
-          : this.playerRig.group.position.z;
+      const focusX = activeFocusX;
+      const focusZ = activeFocusZ;
+      const shakeDecay = this.cameraShakeTimer > 0 ? this.cameraShakeAmp : 0;
+      const sx = shakeDecay > 0 ? Math.sin(this.elapsed * 58) * shakeDecay : 0;
+      const sy = shakeDecay > 0 ? Math.cos(this.elapsed * 46) * shakeDecay * 0.65 : 0;
       _camDesired.set(
-        focusX,
-        this.cameraZoom * 0.88,
+        focusX + sx,
+        this.cameraZoom * 0.88 + sy,
         focusZ + this.cameraZoom * 0.78,
       );
       this.camera.position.lerp(_camDesired, damp);
-      _camLookAt.set(focusX, 0.9, focusZ - 0.6);
+      _camLookAt.set(focusX + sx * 0.5, 0.9 + sy * 0.5, focusZ - 0.6);
       this.camera.lookAt(_camLookAt);
 
       // Alinha a câmera ortográfica da sombra aos texéis no mundo para evitar cintilação nas bordas
@@ -10994,6 +12350,239 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
       this.keyLight.target.position.set(lightFocusX, 0, lightFocusZ);
       this.keyLight.target.updateMatrixWorld();
     }
+  }
+
+  private updateColossusLinkBeam(
+    ownerKey: string,
+    francisRig: CharacterRig,
+    colossusRig: FrancisColossusRig,
+    _dt: number,
+  ): void {
+    let beam = this.colossusLinkBeams.get(ownerKey);
+    if (!beam) {
+      beam = new THREE.Group();
+      const lineMat = new THREE.MeshBasicMaterial({
+        color: 0xfbbf24,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+      });
+      const cord = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.045, 0.045, 1, 8),
+        lineMat,
+      );
+      cord.name = 'linkCord';
+      beam.add(cord);
+      for (let i = 0; i < 4; i++) {
+        const mote = new THREE.Mesh(
+          new THREE.OctahedronGeometry(0.11, 0),
+          new THREE.MeshBasicMaterial({
+            color: i % 2 === 0 ? 0xfef08a : 0xf59e0b,
+            transparent: true,
+            opacity: 0.9,
+          }),
+        );
+        mote.name = `linkMote_${i}`;
+        beam.add(mote);
+      }
+      this.combatGroup.add(beam);
+      this.colossusLinkBeams.set(ownerKey, beam);
+    }
+
+    const start = _tmpVecA;
+    if (francisRig.francisParts?.leftHand) {
+      francisRig.francisParts.leftHand.bone.getWorldPosition(start);
+    } else {
+      start.set(
+        francisRig.group.position.x,
+        1.35,
+        francisRig.group.position.z,
+      );
+    }
+    const end = _tmpVecB.set(
+      colossusRig.group.position.x,
+      1.95,
+      colossusRig.group.position.z,
+    );
+    const dir = _tmpVecC.subVectors(end, start);
+    const len = dir.length();
+    if (len < 0.08) {
+      beam.visible = false;
+      return;
+    }
+    beam.visible = true;
+    const cord = beam.getObjectByName('linkCord') as THREE.Mesh | undefined;
+    if (cord) {
+      cord.position.copy(start).addScaledVector(dir, 0.5);
+      cord.scale.set(1, len, 1);
+      cord.quaternion.setFromUnitVectors(
+        _tmpVecD.set(0, 1, 0),
+        _tmpVecE.copy(dir).normalize(),
+      );
+    }
+    for (let i = 0; i < 4; i++) {
+      const mote = beam.getObjectByName(`linkMote_${i}`);
+      if (mote) {
+        const t = (this.elapsed * 0.95 + i * 0.25) % 1;
+        mote.position.copy(start).addScaledVector(dir, t);
+        mote.position.y += Math.sin(t * Math.PI * 2 + i) * 0.14;
+        mote.rotation.y = this.elapsed * 3.5 + i;
+      }
+    }
+  }
+
+  private syncColossusRigVisual(
+    rig: FrancisColossusRig,
+    motion: PlayerMotionState,
+    col: FrancisColossusState,
+    dt: number,
+    smoothPos: boolean,
+    ownerKey = 'local',
+  ): void {
+    if (smoothPos) {
+      const jump = Math.hypot(
+        col.x - rig.group.position.x,
+        col.z - rig.group.position.z,
+      );
+      if (dt <= 0 || jump > 4.5) {
+        rig.group.position.set(col.x, 0, col.z);
+      } else {
+        const k = 1 - Math.exp(-16 * dt);
+        rig.group.position.x = THREE.MathUtils.lerp(rig.group.position.x, col.x, k);
+        rig.group.position.z = THREE.MathUtils.lerp(rig.group.position.z, col.z, k);
+      }
+    } else {
+      rig.group.position.set(col.x, 0, col.z);
+    }
+
+    const curX = rig.group.position.x;
+    const curZ = rig.group.position.z;
+    const disp = Math.hypot(curX - motion.lastX, curZ - motion.lastZ);
+    motion.lastX = curX;
+    motion.lastZ = curZ;
+
+    if (dt > 0.0005 && disp < 3.5) {
+      const instSpeed = disp / dt;
+      const targetSpeed = Math.min(1.2, instSpeed / 5.4);
+      motion.speedFactor = THREE.MathUtils.damp(
+        motion.speedFactor,
+        targetSpeed,
+        13,
+        dt,
+      );
+    } else if (disp >= 3.5) {
+      motion.speedFactor = 0;
+    }
+
+    rig.group.rotation.y = dampAngle(rig.group.rotation.y, col.yaw, 18, dt);
+    let yawDiff = ((col.yaw - motion.lastYaw + Math.PI) % (Math.PI * 2)) - Math.PI;
+    if (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+    motion.lastYaw = col.yaw;
+    if (dt > 0.0005) {
+      const targetLean = THREE.MathUtils.clamp(
+        (yawDiff / Math.max(0.016, dt)) * 0.018,
+        -0.14,
+        0.14,
+      );
+      motion.turnLean = THREE.MathUtils.damp(motion.turnLean, targetLean, 12, dt);
+    } else {
+      motion.turnLean = 0;
+    }
+
+    motion.walkPhase += dt * (1.8 + motion.speedFactor * 6.4);
+    const runBlend = THREE.MathUtils.clamp(motion.speedFactor, 0, 1);
+
+    if (motion.footGlyphCooldown > 0 && dt > 0) {
+      motion.footGlyphCooldown = Math.max(0, motion.footGlyphCooldown - dt);
+    }
+    if (runBlend > 0.14 && motion.footGlyphCooldown <= 0 && dt > 0) {
+      const sprinting = runBlend > 0.65;
+      motion.footGlyphCooldown = sprinting ? 0.34 : 0.62;
+      this.vfxEngine.emitPuff(
+        curX,
+        0.12,
+        curZ,
+        0xa8a29e,
+        sprinting ? 0.62 : 0.44,
+        sprinting ? 1.35 : 0.98,
+        0.34,
+      );
+      if (sprinting) {
+        this.cameraShakeTimer = Math.max(this.cameraShakeTimer, 0.12);
+        this.cameraShakeAmp = Math.max(this.cameraShakeAmp, 0.065);
+      }
+    }
+
+    let awakenProgress: number | null = null;
+    const awakenElapsed = this.colossusAwakenTimers.get(ownerKey);
+    if (typeof awakenElapsed === 'number') {
+      const next = awakenElapsed + dt;
+      if (next >= 1.4) {
+        this.colossusAwakenTimers.delete(ownerKey);
+      } else {
+        this.colossusAwakenTimers.set(ownerKey, next);
+        awakenProgress = next / 1.4;
+      }
+    }
+
+    const castDur = Math.max(0.15, col.castAnimDuration ?? 0.45);
+    const castRem = col.castAnimTimer ?? 0;
+    const castProgress =
+      castRem > 0 ? THREE.MathUtils.clamp(1 - castRem / castDur, 0, 1) : null;
+    const isSkillAnim = Boolean(col.castSkillKind) && castProgress !== null;
+
+    applyFrancisColossusCombatAnimation(rig.parts, {
+      elapsed: this.elapsed,
+      walkPhase: motion.walkPhase,
+      runBlend,
+      turnLean: motion.turnLean,
+      attackProgress: !isSkillAnim ? castProgress : null,
+      comboStep: ((col.comboStep ?? 1) - 1) % 2,
+      skillKind: isSkillAnim ? col.castSkillKind : null,
+      skillProgress: isSkillAnim ? castProgress : null,
+      fortalezaActive: (col.fortalezaTimer ?? 0) > 0,
+      hurtIntensity: col.hurtFlash ?? 0,
+      awakenProgress,
+    });
+
+    const hurtFlash = col.hurtFlash ?? 0;
+    for (const mat of rig.parts.materials) {
+      if (hurtFlash > 0) {
+        mat.emissive.setHex(0xef4444);
+        mat.emissiveIntensity = hurtFlash * 1.4;
+      } else {
+        mat.emissive.setHex(0x000000);
+        mat.emissiveIntensity = 0;
+      }
+    }
+
+    rig.auraRing.rotation.z = this.elapsed * 0.85;
+    const fortActive = (col.fortalezaTimer ?? 0) > 0;
+    rig.fortressDome.visible = fortActive;
+    if (fortActive) {
+      rig.fortressDome.rotation.y = this.elapsed * 1.25;
+      rig.fortressDome.rotation.x = Math.sin(this.elapsed * 1.8) * 0.12;
+    }
+
+    const hpRatio = THREE.MathUtils.clamp(
+      col.hp / Math.max(1, col.maxHp),
+      0.001,
+      1,
+    );
+    rig.hpFill.scale.x = hpRatio;
+    const shield = col.shield ?? 0;
+    const maxShield = Math.max(1, col.maxShield ?? Math.max(1, col.maxHp * 0.3));
+    if (shield > 0) {
+      rig.shieldFill.visible = true;
+      rig.shieldFill.scale.x = THREE.MathUtils.clamp(
+        shield / maxShield,
+        0.001,
+        1,
+      );
+    } else {
+      rig.shieldFill.visible = false;
+    }
+    rig.hpBarGroup.quaternion.copy(this.camera.quaternion);
   }
 
   private getProPixelizerSnapConfig(): ProPixelizerSnapConfig | undefined {
