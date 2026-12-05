@@ -29,6 +29,7 @@ interface MobileControlsProps {
   bielSkillCooldowns?: BielSkillCooldowns;
   bielSkillRecast?: BielSkillRecastState;
   francisColossusActive?: boolean;
+  taigaTigerForm?: boolean;
   equippedBielSkills?: BielSkillId[];
   onUseBielSkill?: (skill: BielSkillId) => void;
   dashCooldown?: number;
@@ -43,6 +44,7 @@ function getMobileSkillStyle(
   skill: BielSkillId,
   character: CharacterId,
   francisColossusActive = false,
+  taigaTigerForm = false,
 ) {
   if (character === 'biel') {
     switch (skill) {
@@ -101,6 +103,41 @@ function getMobileSkillStyle(
         };
     }
   }
+  if (character === 'taiga') {
+    switch (skill) {
+      case 'bolaDeFogo':
+        return {
+          icon: <Flame className="w-4 h-4 text-orange-300" />,
+          readyClass: taigaTigerForm
+            ? 'bg-rose-950/90 active:bg-rose-800 border-orange-400/90 text-orange-100'
+            : 'bg-orange-950/90 active:bg-orange-800 border-orange-400/80 text-orange-100',
+        };
+      case 'estacaDeGelo':
+        return {
+          icon: taigaTigerForm ? (
+            <Sparkles className="w-4 h-4 text-amber-300" />
+          ) : (
+            <Shield className="w-4 h-4 text-yellow-300" />
+          ),
+          readyClass: taigaTigerForm
+            ? 'bg-amber-950/90 active:bg-amber-800 border-red-400/80 text-amber-100'
+            : 'bg-yellow-950/90 active:bg-yellow-800 border-yellow-400/80 text-yellow-100',
+        };
+      case 'laminaDeAgua':
+        return {
+          icon: <Wind className="w-4 h-4 text-amber-300" />,
+          readyClass:
+            'bg-amber-950/90 active:bg-amber-800 border-orange-400/80 text-amber-100',
+        };
+      case 'chuvaDePedras':
+        return {
+          icon: <Sparkles className="w-4 h-4 text-yellow-300" />,
+          readyClass: taigaTigerForm
+            ? 'bg-red-950/90 active:bg-red-800 border-amber-400/90 text-amber-100'
+            : 'bg-amber-950/90 active:bg-amber-800 border-yellow-400/80 text-amber-100',
+        };
+    }
+  }
   switch (skill) {
     case 'bolaDeFogo':
       return {
@@ -143,6 +180,13 @@ function getMobileRecastLabel(
     }
     return null;
   }
+  if (character === 'taiga') {
+    if (!recast.taigaTigerForm) {
+      if (skill === 'bolaDeFogo' && recast.taigaQRecastActive) return 'Reativar';
+      if (skill === 'estacaDeGelo' && recast.taigaGuardActive) return 'Detonar';
+    }
+    return null;
+  }
   if (character !== 'biel') return null;
   if (skill === 'bolaDeFogo' && recast.seedActive) return 'Reativar';
   if (skill === 'estacaDeGelo' && recast.portalAwaitingB) return 'Portal B';
@@ -161,6 +205,7 @@ export function MobileControls({
   bielSkillCooldowns,
   bielSkillRecast,
   francisColossusActive = false,
+  taigaTigerForm = false,
   equippedBielSkills = [],
   onUseBielSkill,
   dashCooldown = 0,
@@ -256,10 +301,14 @@ export function MobileControls({
                 francisColossusActive ||
                 (character === 'francis' &&
                   Boolean(bielSkillRecast?.francisColossusActive));
+              const tigerActive =
+                taigaTigerForm ||
+                (character === 'taiga' && Boolean(bielSkillRecast?.taigaTigerForm));
               const meta = getEffectiveHeroSkillMeta(
                 character,
                 skillId,
                 colActive,
+                tigerActive,
               );
               const cd = bielSkillCooldowns[skillId] ?? 0;
               const recastLabel = getMobileRecastLabel(
@@ -268,7 +317,12 @@ export function MobileControls({
                 bielSkillRecast,
               );
               const ready = cd <= 0 || recastLabel !== null;
-              const style = getMobileSkillStyle(skillId, character, colActive);
+              const style = getMobileSkillStyle(
+                skillId,
+                character,
+                colActive,
+                tigerActive,
+              );
               return (
                 <button
                   key={skillId}

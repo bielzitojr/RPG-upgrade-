@@ -13,8 +13,20 @@ import {
   EnemyProjectile,
   EnemyTelegraph,
   FrancisAnimationShowcaseId,
+  MartinsStrikeForm,
   NpcId,
 } from './types';
+import {
+  type TigerTailPhysicsConfig,
+  type TigerTailPhysicsState,
+  solveTigerTailIdlePose,
+  stepTigerTailPhysics,
+} from './tigerTailPhysics';
+import {
+  SLIME_NODE_COUNT,
+  SLIME_NODE_SPECS,
+  type SlimeSoftBodyResolvedFrame,
+} from './slimeSoftBody';
 
 export interface MartinsBoneHandle {
   bone: THREE.Object3D;
@@ -67,6 +79,40 @@ export interface MartinsAnimParts {
   grimoirePageMat?: THREE.MeshStandardMaterial;
   grimoireFlipPages?: THREE.Mesh[];
   grimoireInkOrb?: THREE.Mesh;
+  taigaHumanRoot?: THREE.Group;
+  taigaScytheGroup?: THREE.Group;
+  taigaScytheBladeMats?: THREE.MeshStandardMaterial[];
+  taigaGuardDome?: THREE.Mesh;
+  taigaTiger?: TaigaTigerParts;
+}
+
+export interface TaigaTigerParts {
+  root: THREE.Group;
+  model: THREE.Group;
+  pelvis?: THREE.Bone;
+  spine?: THREE.Bone;
+  chest?: THREE.Bone;
+  neck?: THREE.Bone;
+  head?: THREE.Bone;
+  earL?: THREE.Bone;
+  earR?: THREE.Bone;
+  tailBase?: THREE.Bone;
+  tailMid?: THREE.Bone;
+  tailTip?: THREE.Bone;
+  shoulderL?: THREE.Bone;
+  forearmL?: THREE.Bone;
+  pawFL?: THREE.Bone;
+  shoulderR?: THREE.Bone;
+  forearmR?: THREE.Bone;
+  pawFR?: THREE.Bone;
+  hipL?: THREE.Bone;
+  kneeL?: THREE.Bone;
+  pawBL?: THREE.Bone;
+  hipR?: THREE.Bone;
+  kneeR?: THREE.Bone;
+  pawBR?: THREE.Bone;
+  soleHeights: { fl: number; fr: number; bl: number; br: number };
+  auraRing: THREE.Mesh;
 }
 
 const _martinsEuler = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -110,6 +156,10 @@ let theoTemplatePromise: Promise<CachedHeroGlbTemplate> | null = null;
 let theoTemplateReady: CachedHeroGlbTemplate | null = null;
 let colossoFrancisTemplatePromise: Promise<CachedHeroGlbTemplate> | null = null;
 let colossoFrancisTemplateReady: CachedHeroGlbTemplate | null = null;
+let tigreTemplatePromise: Promise<CachedHeroGlbTemplate> | null = null;
+let tigreTemplateReady: CachedHeroGlbTemplate | null = null;
+let slimeTemplatePromise: Promise<CachedHeroGlbTemplate> | null = null;
+let slimeTemplateReady: CachedHeroGlbTemplate | null = null;
 
 const bielGlbModules =
   typeof import.meta.glob === 'function'
@@ -244,6 +294,26 @@ const colossoFrancisGlbModules =
     : {};
 const colossoFrancisGlbUrl =
   Object.values(colossoFrancisGlbModules)[0] ?? '/Colosso Francis.glb';
+
+const tigreGlbModules =
+  typeof import.meta.glob === 'function'
+    ? (import.meta.glob('../../tigre.glb', {
+        query: '?url',
+        import: 'default',
+        eager: true,
+      }) as Record<string, string>)
+    : {};
+const tigreGlbUrl = Object.values(tigreGlbModules)[0] ?? '/tigre.glb';
+
+const slimeGlbModules =
+  typeof import.meta.glob === 'function'
+    ? (import.meta.glob('../../Slime.glb', {
+        query: '?url',
+        import: 'default',
+        eager: true,
+      }) as Record<string, string>)
+    : {};
+const slimeGlbUrl = Object.values(slimeGlbModules)[0] ?? '/Slime.glb';
 
 function loadHeroGlbTemplate(
   url: string,
@@ -781,6 +851,314 @@ export function preloadColossoFrancisModel(): Promise<CachedHeroGlbTemplate> {
   return colossoFrancisTemplatePromise;
 }
 
+function buildTigreSkinnedScene(root: THREE.Group): void {
+  let targetMesh: THREE.Mesh | null = null;
+  root.traverse((obj) => {
+    if (!targetMesh && (obj as THREE.Mesh).isMesh) {
+      targetMesh = obj as THREE.Mesh;
+    }
+  });
+  if (!targetMesh) return;
+  const mesh: THREE.Mesh = targetMesh;
+  if ((mesh as unknown as THREE.SkinnedMesh).isSkinnedMesh) return;
+  const parent = mesh.parent ?? root;
+  const geo = mesh.geometry;
+  const posAttr = geo.attributes.position;
+  if (!posAttr) return;
+
+  // Bake node transform (+90 deg X em tigre.glb) na geometria para que +Y seja cima e +Z seja frente
+  mesh.updateMatrix();
+  if (!mesh.matrix.equals(new THREE.Matrix4())) {
+    geo.applyMatrix4(mesh.matrix);
+  }
+
+  const smoothstep = (e0: number, e1: number, x: number): number => {
+    const t = THREE.MathUtils.clamp((x - e0) / (e1 - e0), 0, 1);
+    return t * t * (3 - 2 * t);
+  };
+
+  // Esqueleto quadrúpede articulado (22 ossos) alinhado à anatomia real de tigre.glb:
+  // x: [-0.139..0.133], y: [0.002..0.642], z: [-0.653..0.500] (frente +Z)
+  const boneSpecs: Array<{
+    name: string;
+    parentIdx: number;
+    worldPos: [number, number, number];
+  }> = [
+    { name: 'TigrePelvis', parentIdx: -1, worldPos: [0, 0.33, -0.26] }, // 0
+    { name: 'TigreSpine', parentIdx: 0, worldPos: [0, 0.33, -0.05] }, // 1
+    { name: 'TigreChest', parentIdx: 1, worldPos: [0, 0.37, 0.17] }, // 2
+    { name: 'TigreNeck', parentIdx: 2, worldPos: [0, 0.44, 0.26] }, // 3
+    { name: 'TigreHead', parentIdx: 3, worldPos: [0, 0.51, 0.34] }, // 4
+    { name: 'TigreEarL', parentIdx: 4, worldPos: [0.052, 0.575, 0.325] }, // 5
+    { name: 'TigreEarR', parentIdx: 4, worldPos: [-0.052, 0.575, 0.325] }, // 6
+    { name: 'TigreTailBase', parentIdx: 0, worldPos: [0, 0.22, -0.45] }, // 7
+    { name: 'TigreTailMid', parentIdx: 7, worldPos: [0, 0.145, -0.53] }, // 8
+    { name: 'TigreTailTip', parentIdx: 8, worldPos: [0, 0.145, -0.61] }, // 9
+    { name: 'TigreShoulderL', parentIdx: 2, worldPos: [0.051, 0.3, 0.195] }, // 10
+    { name: 'TigreForearmL', parentIdx: 10, worldPos: [0.055, 0.165, 0.176] }, // 11
+    { name: 'TigrePawFL', parentIdx: 11, worldPos: [0.052, 0.045, 0.203] }, // 12
+    { name: 'TigreShoulderR', parentIdx: 2, worldPos: [-0.048, 0.3, 0.2] }, // 13
+    { name: 'TigreForearmR', parentIdx: 13, worldPos: [-0.052, 0.165, 0.182] }, // 14
+    { name: 'TigrePawFR', parentIdx: 14, worldPos: [-0.049, 0.045, 0.215] }, // 15
+    { name: 'TigreHipL', parentIdx: 0, worldPos: [0.056, 0.3, -0.325] }, // 16
+    { name: 'TigreKneeL', parentIdx: 16, worldPos: [0.064, 0.168, -0.412] }, // 17
+    { name: 'TigrePawBL', parentIdx: 17, worldPos: [0.075, 0.04, -0.442] }, // 18
+    { name: 'TigreHipR', parentIdx: 0, worldPos: [-0.062, 0.3, -0.292] }, // 19
+    { name: 'TigreKneeR', parentIdx: 19, worldPos: [-0.08, 0.162, -0.33] }, // 20
+    { name: 'TigrePawBR', parentIdx: 20, worldPos: [-0.076, 0.04, -0.297] }, // 21
+  ];
+
+  const bones: THREE.Bone[] = boneSpecs.map((bSpec) => {
+    const b = new THREE.Bone();
+    b.name = bSpec.name;
+    if (bSpec.parentIdx === -1) {
+      b.position.set(bSpec.worldPos[0], bSpec.worldPos[1], bSpec.worldPos[2]);
+    } else {
+      const pPos = boneSpecs[bSpec.parentIdx].worldPos;
+      b.position.set(
+        bSpec.worldPos[0] - pPos[0],
+        bSpec.worldPos[1] - pPos[1],
+        bSpec.worldPos[2] - pPos[2],
+      );
+    }
+    return b;
+  });
+  boneSpecs.forEach((bSpec, i) => {
+    if (bSpec.parentIdx !== -1) {
+      bones[bSpec.parentIdx].add(bones[i]);
+    }
+  });
+
+  const vCount = posAttr.count;
+  const skinIndices = new Uint16Array(vCount * 4);
+  const skinWeights = new Float32Array(vCount * 4);
+  const weightBuf = new Float32Array(boneSpecs.length);
+
+  for (let i = 0; i < vCount; i++) {
+    const x = posAttr.getX(i);
+    const y = posAttr.getY(i);
+    const z = posAttr.getZ(i);
+    weightBuf.fill(0);
+
+    // Cauda articulada (base -> meio -> ponta), isolada por X próximo ao centro e Y da cauda
+    const tailPastLegs = smoothstep(-0.475, -0.505, z);
+    const tailMinY0 = THREE.MathUtils.lerp(0.105, 0.068, tailPastLegs);
+    const tailMinY1 = THREE.MathUtils.lerp(0.14, 0.092, tailPastLegs);
+    const wTailRegion =
+      smoothstep(-0.425, -0.485, z) *
+      (1 - smoothstep(0.03, 0.046, Math.abs(x))) *
+      smoothstep(tailMinY0, tailMinY1, y) *
+      (1 - smoothstep(0.27, 0.34, y));
+    const tTailMid = smoothstep(-0.485, -0.545, z);
+    const tTailTip = smoothstep(-0.555, -0.615, z);
+    weightBuf[7] = wTailRegion * (1 - tTailMid);
+    weightBuf[8] = wTailRegion * tTailMid * (1 - tTailTip);
+    weightBuf[9] = wTailRegion * tTailTip;
+
+    // Orelhas esquerda e direita
+    const wEarMask =
+      smoothstep(0.575, 0.6, y) *
+      smoothstep(0.036, 0.05, Math.abs(x)) *
+      smoothstep(0.27, 0.3, z) *
+      (1 - smoothstep(0.36, 0.39, z));
+    const earLeft = smoothstep(-0.01, 0.01, x);
+    weightBuf[5] = wEarMask * earLeft;
+    weightBuf[6] = wEarMask * (1 - earLeft);
+
+    // Pescoço e cabeça
+    const wHeadNeck =
+      smoothstep(0.22, 0.28, z) *
+      smoothstep(0.36, 0.43, y) *
+      (1 - wEarMask) *
+      (1 - wTailRegion);
+    const tHead = smoothstep(0.27, 0.34, z) * smoothstep(0.45, 0.51, y);
+    weightBuf[3] = wHeadNeck * (1 - tHead);
+    weightBuf[4] = wHeadNeck * tHead;
+
+    // 4 patas articuladas (Ombro/Quadril -> Antebraço/Joelho -> Pata)
+    const nonHeadTail = Math.max(0, 1 - wTailRegion - wEarMask - wHeadNeck);
+    const legYMask = (1 - smoothstep(0.24, 0.34, y)) * nonHeadTail;
+    const frontShare = smoothstep(-0.07, 0.05, z);
+    const backShare = 1 - frontShare;
+    const leftShare = smoothstep(-0.016, 0.016, x);
+    const rightShare = 1 - leftShare;
+
+    const pawShareF = 1 - smoothstep(0.055, 0.095, y);
+    const foreShareF =
+      smoothstep(0.055, 0.095, y) * (1 - smoothstep(0.175, 0.225, y));
+    const shoShareF = Math.max(0, 1 - pawShareF - foreShareF);
+
+    const wFL = legYMask * frontShare * leftShare;
+    const wFR = legYMask * frontShare * rightShare;
+    weightBuf[10] = wFL * shoShareF;
+    weightBuf[11] = wFL * foreShareF;
+    weightBuf[12] = wFL * pawShareF;
+    weightBuf[13] = wFR * shoShareF;
+    weightBuf[14] = wFR * foreShareF;
+    weightBuf[15] = wFR * pawShareF;
+
+    const pawShareB = 1 - smoothstep(0.05, 0.09, y);
+    const kneeShareB =
+      smoothstep(0.05, 0.09, y) * (1 - smoothstep(0.18, 0.235, y));
+    const hipShareB = Math.max(0, 1 - pawShareB - kneeShareB);
+
+    const wBL = legYMask * backShare * leftShare;
+    const wBR = legYMask * backShare * rightShare;
+    weightBuf[16] = wBL * hipShareB;
+    weightBuf[17] = wBL * kneeShareB;
+    weightBuf[18] = wBL * pawShareB;
+    weightBuf[19] = wBR * hipShareB;
+    weightBuf[20] = wBR * kneeShareB;
+    weightBuf[21] = wBR * pawShareB;
+
+    // Coluna/Tronco residual distribuído suavemente entre Pélvis, Lombar e Tórax
+    const used =
+      weightBuf[3] +
+      weightBuf[4] +
+      weightBuf[5] +
+      weightBuf[6] +
+      weightBuf[7] +
+      weightBuf[8] +
+      weightBuf[9] +
+      weightBuf[10] +
+      weightBuf[11] +
+      weightBuf[12] +
+      weightBuf[13] +
+      weightBuf[14] +
+      weightBuf[15] +
+      weightBuf[16] +
+      weightBuf[17] +
+      weightBuf[18] +
+      weightBuf[19] +
+      weightBuf[20] +
+      weightBuf[21];
+    const torsoBudget = Math.max(0, 1 - used);
+    const wChestTorso = smoothstep(0.02, 0.14, z);
+    const wPelvisTorso = 1 - smoothstep(-0.18, -0.06, z);
+    const wSpineTorso = Math.max(0, 1 - wChestTorso - wPelvisTorso);
+    const tSum = Math.max(1e-5, wChestTorso + wPelvisTorso + wSpineTorso);
+    weightBuf[0] = torsoBudget * (wPelvisTorso / tSum);
+    weightBuf[1] = torsoBudget * (wSpineTorso / tSum);
+    weightBuf[2] = torsoBudget * (wChestTorso / tSum);
+
+    let i0 = 0, i1 = 0, i2 = 0, i3 = 0;
+    let w0 = 0, w1 = 0, w2 = 0, w3 = 0;
+    for (let b = 0; b < boneSpecs.length; b++) {
+      const w = weightBuf[b];
+      if (w <= 1e-5) continue;
+      if (w > w0) {
+        w3 = w2; i3 = i2;
+        w2 = w1; i2 = i1;
+        w1 = w0; i1 = i0;
+        w0 = w; i0 = b;
+      } else if (w > w1) {
+        w3 = w2; i3 = i2;
+        w2 = w1; i2 = i1;
+        w1 = w; i1 = b;
+      } else if (w > w2) {
+        w3 = w2; i3 = i2;
+        w2 = w; i2 = b;
+      } else if (w > w3) {
+        w3 = w; i3 = b;
+      }
+    }
+    const sum = w0 + w1 + w2 + w3;
+    const inv = sum > 1e-5 ? 1 / sum : 0;
+    const base = i * 4;
+    if (inv > 0) {
+      skinIndices[base] = i0;
+      skinIndices[base + 1] = i1;
+      skinIndices[base + 2] = i2;
+      skinIndices[base + 3] = i3;
+      skinWeights[base] = w0 * inv;
+      skinWeights[base + 1] = w1 * inv;
+      skinWeights[base + 2] = w2 * inv;
+      skinWeights[base + 3] = w3 * inv;
+    } else {
+      skinIndices[base] = 0;
+      skinWeights[base] = 1;
+    }
+  }
+
+  geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIndices, 4));
+  geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWeights, 4));
+
+  const skinnedMesh = new THREE.SkinnedMesh(geo, mesh.material);
+  skinnedMesh.name = mesh.name;
+  skinnedMesh.position.set(0, 0, 0);
+  skinnedMesh.quaternion.identity();
+  skinnedMesh.scale.set(1, 1, 1);
+  skinnedMesh.castShadow = true;
+  skinnedMesh.receiveShadow = true;
+  skinnedMesh.frustumCulled = false;
+
+  parent.remove(mesh);
+  parent.add(skinnedMesh);
+  parent.add(bones[0]);
+  root.updateMatrixWorld(true);
+
+  const skeleton = new THREE.Skeleton(bones);
+  skinnedMesh.bind(skeleton, skinnedMesh.matrixWorld.clone());
+}
+
+export function preloadTigreModel(): Promise<CachedHeroGlbTemplate> {
+  if (tigreTemplateReady) return Promise.resolve(tigreTemplateReady);
+  if (!tigreTemplatePromise) {
+    tigreTemplatePromise = loadHeroGlbTemplate(tigreGlbUrl, 1.18).then(
+      (tpl) => {
+        buildTigreSkinnedScene(tpl.scene);
+        tigreTemplateReady = tpl;
+        return tpl;
+      },
+    );
+  }
+  return tigreTemplatePromise;
+}
+
+export function preloadSlimeModel(): Promise<CachedHeroGlbTemplate> {
+  if (slimeTemplateReady) return Promise.resolve(slimeTemplateReady);
+  if (!slimeTemplatePromise) {
+    slimeTemplatePromise = loadHeroGlbTemplate(slimeGlbUrl, 0.86).then(
+      (tpl) => {
+        tpl.scene.updateMatrixWorld(true);
+        const identityMat = new THREE.Matrix4();
+        tpl.scene.traverse((obj) => {
+          if ((obj as THREE.Mesh).isMesh) {
+            const m = obj as THREE.Mesh;
+            m.updateMatrix();
+            if (!m.matrix.equals(identityMat)) {
+              const bakedGeo = m.geometry.clone();
+              bakedGeo.userData.__sharedGlbAsset = true;
+              bakedGeo.applyMatrix4(m.matrix);
+              m.geometry = bakedGeo;
+              m.position.set(0, 0, 0);
+              m.quaternion.identity();
+              m.scale.set(1, 1, 1);
+              m.updateMatrix();
+            }
+          }
+        });
+        tpl.scene.updateMatrixWorld(true);
+        _martinsBox.setFromObject(tpl.scene);
+        _martinsBox.getSize(_martinsSize);
+        _martinsBox.getCenter(_martinsCenter);
+        const rawH = Math.max(0.1, _martinsSize.y);
+        const scale = 0.86 / rawH;
+        const bakedTpl: CachedHeroGlbTemplate = {
+          scene: tpl.scene,
+          scale,
+          offsetX: -_martinsCenter.x * scale,
+          offsetY: -_martinsBox.min.y * scale,
+          offsetZ: -_martinsCenter.z * scale,
+        };
+        slimeTemplateReady = bakedTpl;
+        return bakedTpl;
+      },
+    );
+  }
+  return slimeTemplatePromise;
+}
+
 export function preloadAllNewHeroModels(): Promise<CachedHeroGlbTemplate[]> {
   return Promise.all([
     preloadBielModel(),
@@ -790,9 +1168,11 @@ export function preloadAllNewHeroModels(): Promise<CachedHeroGlbTemplate[]> {
     preloadHarleyModel(),
     preloadSandraModel(),
     preloadTaigaModel(),
+    preloadTigreModel(),
     preloadTekaModel(),
     preloadTheoModel(),
     preloadColossoFrancisModel(),
+    preloadSlimeModel(),
   ]);
 }
 
@@ -985,6 +1365,12 @@ export function applyMartinsCombatAnimation(
     comboStep: number;
     skillKind?: string | null;
     skillProgress?: number | null;
+    skillVariant?: 'cast' | 'recast' | 'stepA' | 'stepB' | null;
+    empoweredStrikeForm?: MartinsStrikeForm | null;
+    martinsCapoeiraStep?: number | null;
+    martinsGuardActive?: boolean;
+    martinsRodaKind?: 'soco' | 'cotovelada' | 'joelhada' | 'chute' | 'final' | null;
+    martinsRodaStep?: number;
     dashProgress?: number | null;
     hurtIntensity?: number;
   },
@@ -1000,6 +1386,12 @@ export function applyMartinsCombatAnimation(
     comboStep,
     skillKind,
     skillProgress,
+    skillVariant,
+    empoweredStrikeForm,
+    martinsCapoeiraStep,
+    martinsGuardActive = false,
+    martinsRodaKind,
+    martinsRodaStep = 0,
     dashProgress,
     hurtIntensity = 0,
   } = params;
@@ -1016,6 +1408,7 @@ export function applyMartinsCombatAnimation(
   let modelY =
     Math.abs(boxerIdlePulse) * 0.015 * idleFactor + walkComY * runBlend;
   let modelZ = 0;
+  let modelRootRotY = 0;
 
   let hipPitch = 0.05 * idleFactor + 0.04 * runBlend;
   let hipYaw =
@@ -1026,7 +1419,7 @@ export function applyMartinsCombatAnimation(
     0.035 * phaseSin * runBlend +
     turnLean * 0.45;
 
-  // Base de boxe escalonada em idle + passada natural e firme no chão em movimento
+  // Base de boxe/capoeira escalonada em idle + passada firme em movimento
   let leftHipX = -0.22 * idleFactor + lGait.hipX * runBlend;
   let leftHipY = 0.08 * idleFactor + 0.02 * runBlend;
   let leftHipZ = -0.025 * runBlend;
@@ -1090,6 +1483,166 @@ export function applyMartinsCombatAnimation(
 
   let fistCurl = 1.0;
 
+  const applyDirectPunch = (p: number, leftSide: boolean, power = 1.0) => {
+    const sign = leftSide ? -1 : 1;
+    if (p < 0.2) {
+      const ease = Math.sin(((p / 0.2) * Math.PI) / 2);
+      spineYaw = THREE.MathUtils.lerp(spineYaw, -sign * 0.28 * power, ease);
+      hipYaw = THREE.MathUtils.lerp(hipYaw, -sign * 0.18 * power, ease);
+      if (leftSide) {
+        lShoulderY = THREE.MathUtils.lerp(lShoulderY, 0.08, ease);
+        lArmY = THREE.MathUtils.lerp(lArmY, -0.32, ease);
+        lArmZ = THREE.MathUtils.lerp(lArmZ, -0.86, ease);
+      } else {
+        rShoulderY = THREE.MathUtils.lerp(rShoulderY, -0.12, ease);
+        rArmY = THREE.MathUtils.lerp(rArmY, 0.1, ease);
+        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.9, ease);
+      }
+    } else if (p < 0.56) {
+      const snap = 1 - Math.pow(1 - (p - 0.2) / 0.36, 2.4);
+      modelZ += (0.08 + 0.05 * power) * snap;
+      spineYaw = THREE.MathUtils.lerp(-sign * 0.28 * power, sign * 0.48 * power, snap);
+      spinePitch = THREE.MathUtils.lerp(spinePitch, 0.24 * power, snap);
+      hipYaw = THREE.MathUtils.lerp(-sign * 0.18 * power, sign * 0.24 * power, snap);
+      if (leftSide) {
+        lShoulderY = THREE.MathUtils.lerp(0.08, -0.34, snap);
+        lArmX = THREE.MathUtils.lerp(lArmX, 0, snap);
+        lArmY = THREE.MathUtils.lerp(-0.32, -1.2, snap);
+        lArmZ = THREE.MathUtils.lerp(-0.86, -0.05, snap);
+        lForeArmX = THREE.MathUtils.lerp(lForeArmX, 0, snap);
+        lForeArmY = THREE.MathUtils.lerp(lForeArmY, -0.04, snap);
+        lForeArmZ = THREE.MathUtils.lerp(lForeArmZ, 0, snap);
+        lHandZ = 0.3 * snap;
+        rArmY = THREE.MathUtils.lerp(rArmY, 0.56, snap);
+        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.92, snap);
+        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 1.98, snap);
+        headYaw = THREE.MathUtils.lerp(headYaw, 0.42, snap);
+      } else {
+        rShoulderY = THREE.MathUtils.lerp(-0.12, 0.36, snap);
+        rArmX = THREE.MathUtils.lerp(rArmX, -0.04, snap);
+        rArmY = THREE.MathUtils.lerp(0.1, 1.18, snap);
+        rArmZ = THREE.MathUtils.lerp(0.9, 0.05, snap);
+        rForeArmX = THREE.MathUtils.lerp(rForeArmX, 0, snap);
+        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.04, snap);
+        rForeArmZ = THREE.MathUtils.lerp(rForeArmZ, 0, snap);
+        rHandZ = -0.34 * snap;
+        lArmY = THREE.MathUtils.lerp(lArmY, -0.56, snap);
+        lArmZ = THREE.MathUtils.lerp(lArmZ, -0.92, snap);
+        lForeArmY = THREE.MathUtils.lerp(lForeArmY, -1.96, snap);
+        headYaw = THREE.MathUtils.lerp(headYaw, -0.46, snap);
+      }
+    } else {
+      const rec = 1 - Math.pow((p - 0.56) / 0.44, 0.72);
+      modelZ += (0.08 + 0.05 * power) * rec;
+      spineYaw = THREE.MathUtils.lerp(spineYaw, sign * 0.48 * power, rec);
+      spinePitch = THREE.MathUtils.lerp(spinePitch, 0.24 * power, rec);
+      if (leftSide) {
+        lShoulderY = THREE.MathUtils.lerp(lShoulderY, -0.34, rec);
+        lArmY = THREE.MathUtils.lerp(lArmY, -1.2, rec);
+        lArmZ = THREE.MathUtils.lerp(lArmZ, -0.05, rec);
+        lForeArmX = THREE.MathUtils.lerp(lForeArmX, 0, rec);
+        lForeArmY = THREE.MathUtils.lerp(lForeArmY, -0.04, rec);
+        lForeArmZ = THREE.MathUtils.lerp(lForeArmZ, 0, rec);
+        headYaw = THREE.MathUtils.lerp(headYaw, 0.42, rec);
+      } else {
+        rShoulderY = THREE.MathUtils.lerp(rShoulderY, 0.36, rec);
+        rArmY = THREE.MathUtils.lerp(rArmY, 1.18, rec);
+        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.05, rec);
+        rForeArmX = THREE.MathUtils.lerp(rForeArmX, 0, rec);
+        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.04, rec);
+        rForeArmZ = THREE.MathUtils.lerp(rForeArmZ, 0, rec);
+        headYaw = THREE.MathUtils.lerp(headYaw, -0.46, rec);
+      }
+    }
+  };
+
+  const applySpinningElbow = (p: number, fullSpin: boolean) => {
+    const spinTurns = fullSpin ? Math.PI * 2 : Math.PI * 1.15;
+    if (p < 0.24) {
+      const ease = Math.sin(((p / 0.24) * Math.PI) / 2);
+      modelY -= 0.08 * ease;
+      hipYaw = THREE.MathUtils.lerp(hipYaw, -0.42, ease);
+      spineYaw = THREE.MathUtils.lerp(spineYaw, -0.52, ease);
+      leftKneeX += 0.28 * ease;
+      rightKneeX += 0.22 * ease;
+      rArmY = THREE.MathUtils.lerp(rArmY, 0.12, ease);
+      rArmZ = THREE.MathUtils.lerp(rArmZ, 0.35, ease);
+      rForeArmY = THREE.MathUtils.lerp(rForeArmY, 2.25, ease);
+    } else if (p < 0.68) {
+      const snap = 1 - Math.pow(1 - (p - 0.24) / 0.44, 2.1);
+      modelRootRotY = snap * spinTurns;
+      modelZ += 0.1 * Math.sin(snap * Math.PI);
+      hipYaw = THREE.MathUtils.lerp(-0.42, 0.46, snap);
+      spineYaw = THREE.MathUtils.lerp(-0.52, 0.56, snap);
+      spinePitch = THREE.MathUtils.lerp(spinePitch, 0.22, snap);
+      rShoulderY = THREE.MathUtils.lerp(rShoulderY, 0.34, snap);
+      rArmX = THREE.MathUtils.lerp(rArmX, -0.18, snap);
+      rArmY = THREE.MathUtils.lerp(0.12, 1.32, snap);
+      rArmZ = THREE.MathUtils.lerp(0.35, 0.08, snap);
+      rForeArmX = THREE.MathUtils.lerp(rForeArmX, 0.1, snap);
+      rForeArmY = THREE.MathUtils.lerp(2.25, 2.15, snap);
+      rForeArmZ = THREE.MathUtils.lerp(rForeArmZ, -0.2, snap);
+      lArmY = THREE.MathUtils.lerp(lArmY, -0.46, snap);
+      lArmZ = THREE.MathUtils.lerp(lArmZ, -0.82, snap);
+      lForeArmY = THREE.MathUtils.lerp(lForeArmY, -1.9, snap);
+      headYaw = THREE.MathUtils.lerp(headYaw, -0.35, snap);
+    } else {
+      const rec = 1 - Math.pow((p - 0.68) / 0.32, 0.72);
+      modelRootRotY = spinTurns;
+      spineYaw = THREE.MathUtils.lerp(spineYaw, 0.56, rec);
+      rArmY = THREE.MathUtils.lerp(rArmY, 1.32, rec);
+      rArmZ = THREE.MathUtils.lerp(rArmZ, 0.08, rec);
+      rForeArmY = THREE.MathUtils.lerp(rForeArmY, 2.15, rec);
+    }
+  };
+
+  const applyCircularKick = (p: number, leaping = false) => {
+    if (p < 0.25) {
+      const ease = Math.sin(((p / 0.25) * Math.PI) / 2);
+      modelY -= 0.09 * ease;
+      hipYaw = THREE.MathUtils.lerp(hipYaw, -0.35, ease);
+      leftKneeX += 0.35 * ease;
+      rightHipX = THREE.MathUtils.lerp(rightHipX, -0.38, ease);
+      rightKneeX = THREE.MathUtils.lerp(rightKneeX, 0.92, ease);
+      spinePitch = THREE.MathUtils.lerp(spinePitch, 0.16, ease);
+      lArmZ = THREE.MathUtils.lerp(lArmZ, -0.68, ease);
+      rArmZ = THREE.MathUtils.lerp(rArmZ, 0.68, ease);
+    } else if (p < 0.68) {
+      const arc = (p - 0.25) / 0.43;
+      const snap = Math.sin(arc * Math.PI * 0.85);
+      modelRootRotY = arc * Math.PI * 0.92;
+      if (leaping) {
+        modelY += 0.26 * Math.sin(arc * Math.PI);
+      } else {
+        modelY += 0.06 * Math.sin(arc * Math.PI);
+      }
+      hipPitch = THREE.MathUtils.lerp(hipPitch, -0.22, snap);
+      hipRoll = THREE.MathUtils.lerp(hipRoll, -0.34, snap);
+      hipYaw = THREE.MathUtils.lerp(-0.35, 0.62, snap);
+      spinePitch = THREE.MathUtils.lerp(spinePitch, -0.18, snap);
+      spineRoll = THREE.MathUtils.lerp(spineRoll, -0.28, snap);
+      leftHipX = THREE.MathUtils.lerp(leftHipX, 0.1, snap);
+      leftKneeX = THREE.MathUtils.lerp(leftKneeX, leaping ? 0.56 : 0.24, snap);
+      // Chute circular varrendo alto com a perna direita
+      const sweepZ = THREE.MathUtils.lerp(-0.35, 0.62, arc);
+      rightHipX = THREE.MathUtils.lerp(rightHipX, -1.28 - (leaping ? 0.18 : 0), snap);
+      rightHipZ = THREE.MathUtils.lerp(rightHipZ, sweepZ, snap);
+      rightKneeX = THREE.MathUtils.lerp(rightKneeX, 0.22, snap);
+      rightFootX = THREE.MathUtils.lerp(rightFootX, 0.28, snap);
+      lArmY = THREE.MathUtils.lerp(lArmY, -0.35, snap);
+      lArmZ = THREE.MathUtils.lerp(lArmZ, -0.45, snap);
+      rArmY = THREE.MathUtils.lerp(rArmY, 0.35, snap);
+      rArmZ = THREE.MathUtils.lerp(rArmZ, 0.45, snap);
+      headYaw = THREE.MathUtils.lerp(headYaw, -0.45, snap);
+    } else {
+      const rec = 1 - Math.pow((p - 0.68) / 0.32, 0.72);
+      modelRootRotY = THREE.MathUtils.lerp(Math.PI * 0.92, Math.PI * 2, 1 - rec);
+      hipRoll = THREE.MathUtils.lerp(hipRoll, -0.34, rec);
+      rightHipX = THREE.MathUtils.lerp(rightHipX, -1.28, rec);
+      rightKneeX = THREE.MathUtils.lerp(rightKneeX, 0.22, rec);
+    }
+  };
+
   if (dashProgress !== null && dashProgress !== undefined) {
     // Dash: esquiva veloz baixa com tronco inclinado e guarda compacta
     const p = dashProgress;
@@ -1116,340 +1669,179 @@ export function applyMartinsCombatAnimation(
   } else if (skillProgress !== null && skillProgress !== undefined && skillKind) {
     const p = skillProgress;
     if (skillKind === 'bolaDeFogo') {
-      // Punho Meteoro: recuo profundo do punho direito + super-direto explosivo à frente
-      if (p < 0.28) {
-        const ease = Math.sin(((p / 0.28) * Math.PI) / 2);
-        modelY -= 0.085 * ease;
-        hipYaw = THREE.MathUtils.lerp(hipYaw, -0.32, ease);
-        spineYaw = THREE.MathUtils.lerp(spineYaw, -0.44, ease);
-        spinePitch = THREE.MathUtils.lerp(spinePitch, 0.22, ease);
-        leftHipX -= 0.18 * ease;
-        leftKneeX += 0.32 * ease;
-        rShoulderY = THREE.MathUtils.lerp(rShoulderY, -0.15, ease);
-        rArmY = THREE.MathUtils.lerp(rArmY, -0.15, ease);
-        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.96, ease);
-        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 1.72, ease);
-        lArmY = THREE.MathUtils.lerp(lArmY, -0.78, ease);
-        lArmZ = THREE.MathUtils.lerp(lArmZ, -0.58, ease);
-        lForeArmY = THREE.MathUtils.lerp(lForeArmY, -0.82, ease);
-      } else if (p < 0.64) {
-        const snap = 1 - Math.pow(1 - (p - 0.28) / 0.36, 2.3);
-        modelY += Math.sin(snap * Math.PI) * 0.06 - 0.04 * (1 - snap);
-        modelZ += 0.12 * snap;
-        hipYaw = THREE.MathUtils.lerp(-0.32, 0.28, snap);
-        hipPitch = THREE.MathUtils.lerp(hipPitch, 0.14, snap);
-        spineYaw = THREE.MathUtils.lerp(-0.44, 0.42, snap);
-        spinePitch = THREE.MathUtils.lerp(0.22, 0.24, snap);
-        leftHipX -= 0.26 * snap;
-        leftKneeX += 0.42 * snap;
-        rShoulderY = THREE.MathUtils.lerp(-0.15, 0.38, snap);
-        rArmX = THREE.MathUtils.lerp(rArmX, -0.05, snap);
-        rArmY = THREE.MathUtils.lerp(-0.15, 1.15, snap);
-        rArmZ = THREE.MathUtils.lerp(0.96, 0.05, snap);
-        rForeArmX = THREE.MathUtils.lerp(rForeArmX, 0, snap);
-        rForeArmY = THREE.MathUtils.lerp(1.72, 0.04, snap);
-        rForeArmZ = THREE.MathUtils.lerp(rForeArmZ, 0, snap);
-        rHandZ = -0.35 * snap;
-        lArmY = THREE.MathUtils.lerp(-0.78, -0.45, snap);
-        lArmZ = THREE.MathUtils.lerp(-0.58, -0.92, snap);
-        lForeArmY = THREE.MathUtils.lerp(-0.82, -1.86, snap);
-        headYaw = THREE.MathUtils.lerp(headYaw, -0.48, snap);
+      // Q — Sequência de Capoeira: (1) Soco direto rápido, (2) Cotovelada giratória, (3) Chute circular
+      const step = martinsCapoeiraStep === 2 || martinsCapoeiraStep === 3 ? martinsCapoeiraStep : 1;
+      if (step === 1) {
+        applyDirectPunch(p, false, 1.1);
+      } else if (step === 2) {
+        applySpinningElbow(p, true);
       } else {
-        const rec = 1 - Math.pow((p - 0.64) / 0.36, 0.72);
-        modelZ += 0.12 * rec;
-        hipYaw = THREE.MathUtils.lerp(hipYaw, 0.28, rec);
-        spineYaw = THREE.MathUtils.lerp(spineYaw, 0.42, rec);
-        rShoulderY = THREE.MathUtils.lerp(rShoulderY, 0.38, rec);
-        rArmY = THREE.MathUtils.lerp(rArmY, 1.15, rec);
-        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.05, rec);
-        rForeArmX = THREE.MathUtils.lerp(rForeArmX, 0, rec);
-        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.04, rec);
-        rForeArmZ = THREE.MathUtils.lerp(rForeArmZ, 0, rec);
-        headYaw = THREE.MathUtils.lerp(headYaw, -0.48, rec);
+        applyCircularKick(p, false);
       }
     } else if (skillKind === 'estacaDeGelo') {
-      // Investida Sônica: recuo compacto nos flancos + duplo disparo linear de pressão
-      if (p < 0.24) {
-        const ease = Math.sin(((p / 0.24) * Math.PI) / 2);
-        modelY -= 0.09 * ease;
-        spinePitch = THREE.MathUtils.lerp(spinePitch, 0.26, ease);
-        leftHipX -= 0.18 * ease;
-        rightHipX -= 0.18 * ease;
-        leftKneeX += 0.34 * ease;
-        rightKneeX += 0.34 * ease;
-        lArmY = THREE.MathUtils.lerp(lArmY, -0.15, ease);
-        lArmZ = THREE.MathUtils.lerp(lArmZ, -0.82, ease);
-        lForeArmY = THREE.MathUtils.lerp(lForeArmY, -1.48, ease);
-        rArmY = THREE.MathUtils.lerp(rArmY, 0.15, ease);
-        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.82, ease);
-        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 1.48, ease);
-      } else if (p < 0.6) {
-        const thrust = 1 - Math.pow(1 - (p - 0.24) / 0.36, 2.5);
-        modelY += Math.sin(thrust * Math.PI) * 0.04;
-        modelZ += 0.14 * thrust;
-        hipPitch = THREE.MathUtils.lerp(hipPitch, 0.16, thrust);
-        hipYaw = THREE.MathUtils.lerp(hipYaw, 0, thrust);
-        spinePitch = THREE.MathUtils.lerp(0.26, 0.22, thrust);
-        spineYaw = THREE.MathUtils.lerp(spineYaw, 0, thrust);
-        lShoulderY = THREE.MathUtils.lerp(lShoulderY, -0.28, thrust);
-        lArmX = THREE.MathUtils.lerp(lArmX, 0, thrust);
-        lArmY = THREE.MathUtils.lerp(-0.15, -1.32, thrust);
-        lArmZ = THREE.MathUtils.lerp(-0.82, -0.05, thrust);
-        lForeArmX = THREE.MathUtils.lerp(lForeArmX, 0, thrust);
-        lForeArmY = THREE.MathUtils.lerp(-1.48, -0.05, thrust);
-        lForeArmZ = THREE.MathUtils.lerp(lForeArmZ, 0, thrust);
-        rShoulderY = THREE.MathUtils.lerp(rShoulderY, 0.28, thrust);
-        rArmX = THREE.MathUtils.lerp(rArmX, 0, thrust);
-        rArmY = THREE.MathUtils.lerp(0.15, 1.32, thrust);
-        rArmZ = THREE.MathUtils.lerp(0.82, 0.05, thrust);
-        rForeArmX = THREE.MathUtils.lerp(rForeArmX, 0, thrust);
-        rForeArmY = THREE.MathUtils.lerp(1.48, 0.05, thrust);
-        rForeArmZ = THREE.MathUtils.lerp(rForeArmZ, 0, thrust);
-        fistCurl = THREE.MathUtils.lerp(1, 0.15, thrust);
-        headYaw = THREE.MathUtils.lerp(headYaw, 0, thrust);
+      if (skillVariant === 'recast') {
+        // W Contra-ataque: cotovelada rápida seguida de soco pesado no abdômen
+        if (p < 0.46) {
+          applySpinningElbow(p / 0.46, false);
+        } else {
+          const punchP = (p - 0.46) / 0.54;
+          applyDirectPunch(punchP, false, 1.38);
+          spinePitch = THREE.MathUtils.lerp(spinePitch, 0.34, Math.sin(punchP * Math.PI));
+        }
       } else {
-        const rec = 1 - Math.pow((p - 0.6) / 0.4, 0.72);
-        modelZ += 0.14 * rec;
-        lShoulderY = THREE.MathUtils.lerp(lShoulderY, -0.28, rec);
-        lArmY = THREE.MathUtils.lerp(lArmY, -1.32, rec);
-        lArmZ = THREE.MathUtils.lerp(lArmZ, -0.05, rec);
-        lForeArmY = THREE.MathUtils.lerp(lForeArmY, -0.05, rec);
-        rShoulderY = THREE.MathUtils.lerp(rShoulderY, 0.28, rec);
-        rArmY = THREE.MathUtils.lerp(rArmY, 1.32, rec);
-        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.05, rec);
-        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.05, rec);
-        fistCurl = THREE.MathUtils.lerp(1, 0.15, rec);
+        // W — Guarda de Ferro: cruza os braços firmemente à frente do peito/rosto
+        const brace = Math.sin(Math.min(1, p * 2.2) * (Math.PI / 2));
+        modelY -= 0.065 * brace;
+        hipPitch = THREE.MathUtils.lerp(hipPitch, 0.14, brace);
+        leftKneeX += 0.24 * brace;
+        rightKneeX += 0.24 * brace;
+        spinePitch = THREE.MathUtils.lerp(spinePitch, 0.16, brace);
+        lShoulderY = THREE.MathUtils.lerp(lShoulderY, -0.22, brace);
+        lArmX = THREE.MathUtils.lerp(lArmX, -0.18, brace);
+        lArmY = THREE.MathUtils.lerp(lArmY, -1.04, brace);
+        lArmZ = THREE.MathUtils.lerp(lArmZ, -0.35, brace);
+        lForeArmX = THREE.MathUtils.lerp(lForeArmX, 0.28, brace);
+        lForeArmY = THREE.MathUtils.lerp(lForeArmY, -1.58, brace);
+        lForeArmZ = THREE.MathUtils.lerp(lForeArmZ, 0.4, brace);
+        rShoulderY = THREE.MathUtils.lerp(rShoulderY, 0.22, brace);
+        rArmX = THREE.MathUtils.lerp(rArmX, -0.18, brace);
+        rArmY = THREE.MathUtils.lerp(rArmY, 1.04, brace);
+        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.35, brace);
+        rForeArmX = THREE.MathUtils.lerp(rForeArmX, 0.28, brace);
+        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 1.58, brace);
+        rForeArmZ = THREE.MathUtils.lerp(rForeArmZ, -0.4, brace);
       }
     } else if (skillKind === 'laminaDeAgua') {
-      // Onda de Choque: giro profundo de quadril + varredura ampla em arco marcial
-      if (p < 0.26) {
-        const ease = Math.sin(((p / 0.26) * Math.PI) / 2);
-        modelY -= 0.07 * ease;
-        hipYaw = THREE.MathUtils.lerp(hipYaw, -0.45, ease);
-        spineYaw = THREE.MathUtils.lerp(spineYaw, -0.58, ease);
-        rArmY = THREE.MathUtils.lerp(rArmY, -0.22, ease);
-        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.55, ease);
-        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.65, ease);
-        lArmY = THREE.MathUtils.lerp(lArmY, -0.68, ease);
-        lArmZ = THREE.MathUtils.lerp(lArmZ, -0.78, ease);
-        headYaw = 0.42 * ease;
-      } else if (p < 0.64) {
-        const sweep = 1 - Math.pow(1 - (p - 0.26) / 0.38, 2.2);
-        modelY += Math.sin(sweep * Math.PI) * 0.06;
-        hipYaw = THREE.MathUtils.lerp(-0.45, 0.54, sweep);
-        spineYaw = THREE.MathUtils.lerp(-0.58, 0.64, sweep);
-        spinePitch = THREE.MathUtils.lerp(spinePitch, 0.2, Math.sin(sweep * Math.PI));
-        rShoulderY = THREE.MathUtils.lerp(rShoulderY, 0.32, sweep);
-        rArmX = 0;
-        rArmY = THREE.MathUtils.lerp(-0.22, 0.98, sweep);
-        rArmZ = THREE.MathUtils.lerp(0.55, 0.05, sweep);
-        rForeArmX = 0;
-        rForeArmY = THREE.MathUtils.lerp(0.65, 0.28, sweep);
-        rForeArmZ = 0;
-        lArmY = THREE.MathUtils.lerp(-0.68, -0.95, sweep);
-        lArmZ = THREE.MathUtils.lerp(-0.78, -0.45, sweep);
-        lForeArmY = THREE.MathUtils.lerp(lForeArmY, -0.72, sweep);
-        headYaw = THREE.MathUtils.lerp(0.42, -0.52, sweep);
+      // E — Passo Entre Mundos: agachamento baixo tocando o chão com uma mão -> clarão e onda de energia
+      if (p < 0.42) {
+        const crouch = Math.sin(((p / 0.42) * Math.PI) / 2);
+        modelY -= 0.34 * crouch;
+        hipPitch = THREE.MathUtils.lerp(hipPitch, 0.48, crouch);
+        leftHipX = THREE.MathUtils.lerp(leftHipX, -0.92, crouch);
+        leftKneeX = THREE.MathUtils.lerp(leftKneeX, 1.48, crouch);
+        leftFootX = THREE.MathUtils.lerp(leftFootX, -0.52, crouch);
+        rightHipX = THREE.MathUtils.lerp(rightHipX, -0.68, crouch);
+        rightKneeX = THREE.MathUtils.lerp(rightKneeX, 1.32, crouch);
+        rightFootX = THREE.MathUtils.lerp(rightFootX, -0.52, crouch);
+        spinePitch = THREE.MathUtils.lerp(spinePitch, 0.62, crouch);
+        spineYaw = THREE.MathUtils.lerp(spineYaw, 0.25, crouch);
+        rArmX = THREE.MathUtils.lerp(rArmX, 0.45, crouch);
+        rArmY = THREE.MathUtils.lerp(rArmY, 0.52, crouch);
+        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.26, crouch);
+        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.14, crouch);
+        lArmY = THREE.MathUtils.lerp(lArmY, -0.42, crouch);
+        lArmZ = THREE.MathUtils.lerp(lArmZ, -0.78, crouch);
+        lForeArmY = THREE.MathUtils.lerp(lForeArmY, -1.3, crouch);
+        fistCurl = THREE.MathUtils.lerp(1.0, 0.12, crouch);
+        headPitch = THREE.MathUtils.lerp(headPitch, -0.35, crouch);
       } else {
-        const rec = 1 - Math.pow((p - 0.64) / 0.36, 0.72);
-        hipYaw = THREE.MathUtils.lerp(hipYaw, 0.54, rec);
-        spineYaw = THREE.MathUtils.lerp(spineYaw, 0.64, rec);
-        rArmY = THREE.MathUtils.lerp(rArmY, 0.98, rec);
-        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.05, rec);
-        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.28, rec);
-        headYaw = THREE.MathUtils.lerp(headYaw, -0.52, rec);
+        const release = 1 - Math.pow((p - 0.42) / 0.58, 0.72);
+        const burst = Math.sin(Math.min(1, (p - 0.42) / 0.32) * Math.PI);
+        modelY -= 0.18 * release;
+        spinePitch = THREE.MathUtils.lerp(spinePitch, -0.14, burst);
+        lArmY = THREE.MathUtils.lerp(lArmY, -0.45, burst);
+        lArmZ = THREE.MathUtils.lerp(lArmZ, -0.15, burst);
+        lForeArmY = THREE.MathUtils.lerp(lForeArmY, -0.2, burst);
+        rArmY = THREE.MathUtils.lerp(rArmY, 0.45, burst);
+        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.15, burst);
+        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.2, burst);
+        fistCurl = 0.2;
       }
     } else {
-      // Fúria Sísmica: salto erguendo os dois punhos acima da cabeça e esmagamento no chão
-      if (p < 0.34) {
-        const lift = Math.sin(((p / 0.34) * Math.PI) / 2);
-        modelY += 0.14 * lift;
-        hipPitch = THREE.MathUtils.lerp(hipPitch, -0.08, lift);
-        spinePitch = THREE.MathUtils.lerp(spinePitch, -0.22, lift);
-        leftHipX = THREE.MathUtils.lerp(leftHipX, -0.34, lift);
-        leftKneeX = THREE.MathUtils.lerp(leftKneeX, 0.66, lift);
-        rightHipX = THREE.MathUtils.lerp(rightHipX, -0.22, lift);
-        rightKneeX = THREE.MathUtils.lerp(rightKneeX, 0.52, lift);
-        lShoulderZ = THREE.MathUtils.lerp(lShoulderZ, 0.34, lift);
-        lArmY = THREE.MathUtils.lerp(lArmY, -0.45, lift);
-        lArmZ = THREE.MathUtils.lerp(lArmZ, 1.05, lift);
-        lForeArmX = 0;
-        lForeArmY = THREE.MathUtils.lerp(lForeArmY, -0.95, lift);
-        lForeArmZ = THREE.MathUtils.lerp(lForeArmZ, 0.25, lift);
-        rShoulderZ = THREE.MathUtils.lerp(rShoulderZ, -0.34, lift);
-        rArmY = THREE.MathUtils.lerp(rArmY, 0.45, lift);
-        rArmZ = THREE.MathUtils.lerp(rArmZ, -1.05, lift);
-        rForeArmX = 0;
-        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.95, lift);
-        rForeArmZ = THREE.MathUtils.lerp(rForeArmZ, -0.25, lift);
-        headPitch = -0.18 * lift;
-      } else if (p < 0.68) {
-        const slam = Math.pow((p - 0.34) / 0.34, 1.65);
-        modelY = THREE.MathUtils.lerp(0.14, -0.16, slam);
-        hipPitch = THREE.MathUtils.lerp(-0.08, 0.18, slam);
-        spinePitch = THREE.MathUtils.lerp(-0.22, 0.48, slam);
-        leftHipX = THREE.MathUtils.lerp(-0.34, -0.58, slam);
-        leftKneeX = THREE.MathUtils.lerp(0.66, 0.98, slam);
-        leftFootX = THREE.MathUtils.lerp(leftFootX, -0.38, slam);
-        rightHipX = THREE.MathUtils.lerp(-0.22, -0.44, slam);
-        rightKneeX = THREE.MathUtils.lerp(0.52, 0.88, slam);
-        rightFootX = THREE.MathUtils.lerp(rightFootX, -0.38, slam);
-        lShoulderZ = THREE.MathUtils.lerp(0.34, -0.15, slam);
-        lArmY = THREE.MathUtils.lerp(-0.45, -1.12, slam);
-        lArmZ = THREE.MathUtils.lerp(1.05, -0.68, slam);
-        lForeArmX = THREE.MathUtils.lerp(0, 0.15, slam);
-        lForeArmY = THREE.MathUtils.lerp(-0.95, -0.35, slam);
-        lForeArmZ = THREE.MathUtils.lerp(0.25, 0, slam);
-        rShoulderZ = THREE.MathUtils.lerp(-0.34, 0.15, slam);
-        rArmY = THREE.MathUtils.lerp(0.45, 1.12, slam);
-        rArmZ = THREE.MathUtils.lerp(-1.05, 0.68, slam);
-        rForeArmX = THREE.MathUtils.lerp(0, 0.15, slam);
-        rForeArmY = THREE.MathUtils.lerp(0.95, 0.35, slam);
-        rForeArmZ = THREE.MathUtils.lerp(-0.25, 0, slam);
-        headPitch = THREE.MathUtils.lerp(-0.18, 0.14, slam);
+      // R — Roda de Combate: sequência giratória de socos, cotoveladas, joelhadas e chutes + chute descendente final
+      const rKind = martinsRodaKind ?? 'soco';
+      if (rKind === 'final') {
+        // Chute descendente (meia-lua de compasso / chute machado) com onda de choque
+        if (p < 0.34) {
+          const jump = Math.sin(((p / 0.34) * Math.PI) / 2);
+          modelY += 0.3 * jump;
+          hipPitch = THREE.MathUtils.lerp(hipPitch, -0.22, jump);
+          spinePitch = THREE.MathUtils.lerp(spinePitch, -0.26, jump);
+          leftKneeX = THREE.MathUtils.lerp(leftKneeX, 0.65, jump);
+          rightHipX = THREE.MathUtils.lerp(rightHipX, -1.62, jump);
+          rightKneeX = THREE.MathUtils.lerp(rightKneeX, 0.18, jump);
+          lArmZ = THREE.MathUtils.lerp(lArmZ, -0.25, jump);
+          rArmZ = THREE.MathUtils.lerp(rArmZ, 0.25, jump);
+          headPitch = -0.15 * jump;
+        } else if (p < 0.7) {
+          const drop = Math.pow((p - 0.34) / 0.36, 1.5);
+          modelY = THREE.MathUtils.lerp(0.3, -0.14, drop);
+          hipPitch = THREE.MathUtils.lerp(-0.22, 0.22, drop);
+          spinePitch = THREE.MathUtils.lerp(-0.26, 0.42, drop);
+          leftHipX = THREE.MathUtils.lerp(leftHipX, -0.45, drop);
+          leftKneeX = THREE.MathUtils.lerp(0.65, 0.94, drop);
+          rightHipX = THREE.MathUtils.lerp(-1.62, 0.08, drop);
+          rightKneeX = THREE.MathUtils.lerp(0.18, 0.62, drop);
+          lArmZ = THREE.MathUtils.lerp(-0.25, -0.92, drop);
+          rArmZ = THREE.MathUtils.lerp(0.25, 0.92, drop);
+        } else {
+          const rec = 1 - Math.pow((p - 0.7) / 0.3, 0.72);
+          modelY -= 0.14 * rec;
+          spinePitch = THREE.MathUtils.lerp(spinePitch, 0.42, rec);
+          leftKneeX = THREE.MathUtils.lerp(leftKneeX, 0.94, rec);
+        }
+      } else if (rKind === 'cotovelada') {
+        applySpinningElbow(p, false);
+      } else if (rKind === 'joelhada') {
+        const snap = Math.sin(Math.min(1, p * 1.15) * Math.PI);
+        modelY += 0.08 * snap;
+        modelZ += 0.12 * snap;
+        hipPitch = THREE.MathUtils.lerp(hipPitch, -0.18, snap);
+        spinePitch = THREE.MathUtils.lerp(spinePitch, 0.22, snap);
+        rightHipX = THREE.MathUtils.lerp(rightHipX, -1.34, snap);
+        rightKneeX = THREE.MathUtils.lerp(rightKneeX, 1.68, snap);
+        lArmY = THREE.MathUtils.lerp(lArmY, -0.7, snap);
+        lArmZ = THREE.MathUtils.lerp(lArmZ, -0.32, snap);
+        rArmY = THREE.MathUtils.lerp(rArmY, 0.7, snap);
+        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.32, snap);
+      } else if (rKind === 'chute') {
+        applyCircularKick(p, false);
       } else {
-        const rec = 1 - Math.pow((p - 0.68) / 0.32, 0.72);
-        modelY -= 0.16 * rec;
-        hipPitch = THREE.MathUtils.lerp(hipPitch, 0.18, rec);
-        spinePitch = THREE.MathUtils.lerp(spinePitch, 0.48, rec);
-        leftHipX = THREE.MathUtils.lerp(leftHipX, -0.58, rec);
-        leftKneeX = THREE.MathUtils.lerp(leftKneeX, 0.98, rec);
-        rightHipX = THREE.MathUtils.lerp(rightHipX, -0.44, rec);
-        rightKneeX = THREE.MathUtils.lerp(rightKneeX, 0.88, rec);
-        lArmY = THREE.MathUtils.lerp(lArmY, -1.12, rec);
-        lArmZ = THREE.MathUtils.lerp(lArmZ, -0.68, rec);
-        lForeArmY = THREE.MathUtils.lerp(lForeArmY, -0.35, rec);
-        rArmY = THREE.MathUtils.lerp(rArmY, 1.12, rec);
-        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.68, rec);
-        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.35, rec);
+        applyDirectPunch(p, martinsRodaStep % 2 === 1, 1.15);
       }
     }
   } else if (attackProgress !== null) {
     const p = attackProgress;
-    if (comboStep === 0) {
-      // Golpe 1: Jab Rápido Esquerdo com rotação de ombro e punho
-      if (p < 0.2) {
-        const ease = Math.sin(((p / 0.2) * Math.PI) / 2);
-        spineYaw = THREE.MathUtils.lerp(spineYaw, 0.28, ease);
-        lShoulderY = THREE.MathUtils.lerp(lShoulderY, 0.08, ease);
-        lArmY = THREE.MathUtils.lerp(lArmY, -0.36, ease);
-        lArmZ = THREE.MathUtils.lerp(lArmZ, -0.84, ease);
-      } else if (p < 0.54) {
-        const snap = 1 - Math.pow(1 - (p - 0.2) / 0.34, 2.4);
-        modelZ += 0.06 * snap;
-        spineYaw = THREE.MathUtils.lerp(0.28, -0.44, snap);
-        spinePitch = THREE.MathUtils.lerp(spinePitch, 0.22, snap);
-        hipYaw = THREE.MathUtils.lerp(hipYaw, -0.18, snap);
-        lShoulderY = THREE.MathUtils.lerp(0.08, -0.32, snap);
-        lArmX = THREE.MathUtils.lerp(lArmX, 0, snap);
-        lArmY = THREE.MathUtils.lerp(-0.36, -1.18, snap);
-        lArmZ = THREE.MathUtils.lerp(-0.84, -0.05, snap);
-        lForeArmX = THREE.MathUtils.lerp(lForeArmX, 0, snap);
-        lForeArmY = THREE.MathUtils.lerp(lForeArmY, -0.04, snap);
-        lForeArmZ = THREE.MathUtils.lerp(lForeArmZ, 0, snap);
-        lHandZ = 0.28 * snap;
-        rArmY = THREE.MathUtils.lerp(rArmY, 0.56, snap);
-        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.92, snap);
-        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 1.98, snap);
-        headYaw = THREE.MathUtils.lerp(headYaw, 0.4, snap);
+    if (empoweredStrikeForm) {
+      // Golpe fortalecido (5 cargas de Cadência): animação exclusiva baseada no golpe anterior
+      if (empoweredStrikeForm === 'cotovelada') {
+        applySpinningElbow(p, true);
+      } else if (empoweredStrikeForm === 'chute') {
+        applyCircularKick(p, true);
       } else {
-        const rec = 1 - Math.pow((p - 0.54) / 0.46, 0.72);
-        modelZ += 0.06 * rec;
-        spineYaw = THREE.MathUtils.lerp(spineYaw, -0.44, rec);
-        spinePitch = THREE.MathUtils.lerp(spinePitch, 0.22, rec);
-        lShoulderY = THREE.MathUtils.lerp(lShoulderY, -0.32, rec);
-        lArmY = THREE.MathUtils.lerp(lArmY, -1.18, rec);
-        lArmZ = THREE.MathUtils.lerp(lArmZ, -0.05, rec);
-        lForeArmX = THREE.MathUtils.lerp(lForeArmX, 0, rec);
-        lForeArmY = THREE.MathUtils.lerp(lForeArmY, -0.04, rec);
-        lForeArmZ = THREE.MathUtils.lerp(lForeArmZ, 0, rec);
-        headYaw = THREE.MathUtils.lerp(headYaw, 0.4, rec);
+        applyDirectPunch(p, false, 1.35);
       }
+    } else if (comboStep === 0) {
+      // Golpe 1: Soco direto rápido
+      applyDirectPunch(p, true, 1.0);
     } else if (comboStep === 1) {
-      // Golpe 2: Direto / Cruzado Pesado Direito
-      if (p < 0.24) {
-        const ease = Math.sin(((p / 0.24) * Math.PI) / 2);
-        spineYaw = THREE.MathUtils.lerp(spineYaw, -0.36, ease);
-        hipYaw = THREE.MathUtils.lerp(hipYaw, -0.26, ease);
-        rShoulderY = THREE.MathUtils.lerp(rShoulderY, -0.1, ease);
-        rArmY = THREE.MathUtils.lerp(rArmY, 0.14, ease);
-        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.92, ease);
-      } else if (p < 0.58) {
-        const snap = 1 - Math.pow(1 - (p - 0.24) / 0.34, 2.4);
-        modelZ += 0.08 * snap;
-        spineYaw = THREE.MathUtils.lerp(-0.36, 0.52, snap);
-        spinePitch = THREE.MathUtils.lerp(spinePitch, 0.26, snap);
-        hipYaw = THREE.MathUtils.lerp(-0.26, 0.24, snap);
-        rShoulderY = THREE.MathUtils.lerp(-0.1, 0.34, snap);
-        rArmX = THREE.MathUtils.lerp(rArmX, 0, snap);
-        rArmY = THREE.MathUtils.lerp(0.14, 1.12, snap);
-        rArmZ = THREE.MathUtils.lerp(0.92, 0.05, snap);
-        rForeArmX = THREE.MathUtils.lerp(rForeArmX, 0, snap);
-        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.04, snap);
-        rForeArmZ = THREE.MathUtils.lerp(rForeArmZ, 0, snap);
-        rHandZ = -0.32 * snap;
-        lArmY = THREE.MathUtils.lerp(lArmY, -0.58, snap);
-        lArmZ = THREE.MathUtils.lerp(lArmZ, -0.92, snap);
-        lForeArmY = THREE.MathUtils.lerp(lForeArmY, -1.98, snap);
-        headYaw = THREE.MathUtils.lerp(headYaw, -0.46, snap);
-      } else {
-        const rec = 1 - Math.pow((p - 0.58) / 0.42, 0.72);
-        modelZ += 0.08 * rec;
-        spineYaw = THREE.MathUtils.lerp(spineYaw, 0.52, rec);
-        spinePitch = THREE.MathUtils.lerp(spinePitch, 0.26, rec);
-        rShoulderY = THREE.MathUtils.lerp(rShoulderY, 0.34, rec);
-        rArmY = THREE.MathUtils.lerp(rArmY, 1.12, rec);
-        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.05, rec);
-        rForeArmX = THREE.MathUtils.lerp(rForeArmX, 0, rec);
-        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.04, rec);
-        rForeArmZ = THREE.MathUtils.lerp(rForeArmZ, 0, rec);
-        headYaw = THREE.MathUtils.lerp(headYaw, -0.46, rec);
-      }
+      // Golpe 2: Cotovelada ágil
+      applySpinningElbow(p, false);
     } else {
-      // Golpe 3: Uppercut / Gancho Ascendente de Impacto
-      if (p < 0.25) {
-        const ease = Math.sin(((p / 0.25) * Math.PI) / 2);
-        modelY -= 0.095 * ease;
-        leftHipX -= 0.22 * ease;
-        rightHipX -= 0.22 * ease;
-        leftKneeX += 0.36 * ease;
-        rightKneeX += 0.36 * ease;
-        leftFootX -= 0.14 * ease;
-        rightFootX -= 0.14 * ease;
-        spinePitch = THREE.MathUtils.lerp(spinePitch, 0.3, ease);
-        spineYaw = THREE.MathUtils.lerp(spineYaw, -0.4, ease);
-        rArmY = THREE.MathUtils.lerp(rArmY, 0.18, ease);
-        rArmZ = THREE.MathUtils.lerp(rArmZ, 1.15, ease);
-      } else if (p < 0.6) {
-        const snap = 1 - Math.pow(1 - (p - 0.25) / 0.35, 2.2);
-        modelY += Math.sin(snap * Math.PI) * 0.1;
-        spineYaw = THREE.MathUtils.lerp(-0.4, 0.44, snap);
-        spinePitch = THREE.MathUtils.lerp(0.3, -0.16, snap);
-        hipYaw = THREE.MathUtils.lerp(hipYaw, 0.22, snap);
-        rShoulderY = THREE.MathUtils.lerp(rShoulderY, 0.26, snap);
-        rShoulderZ = THREE.MathUtils.lerp(rShoulderZ, -0.1, snap);
-        rArmX = THREE.MathUtils.lerp(rArmX, 0, snap);
-        rArmY = THREE.MathUtils.lerp(0.18, 1.18, snap);
-        rArmZ = THREE.MathUtils.lerp(1.15, -0.32, snap);
-        rForeArmX = THREE.MathUtils.lerp(rForeArmX, -0.48, snap);
-        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 1.28, snap);
-        rForeArmZ = THREE.MathUtils.lerp(rForeArmZ, 0, snap);
-        rHandX = -0.25 * snap;
-        headYaw = THREE.MathUtils.lerp(headYaw, -0.38, snap);
-        headPitch += 0.12 * snap;
-      } else {
-        const rec = 1 - Math.pow((p - 0.6) / 0.4, 0.72);
-        spineYaw = THREE.MathUtils.lerp(spineYaw, 0.44, rec);
-        spinePitch = THREE.MathUtils.lerp(spinePitch, -0.16, rec);
-        rShoulderY = THREE.MathUtils.lerp(rShoulderY, 0.26, rec);
-        rArmY = THREE.MathUtils.lerp(rArmY, 1.18, rec);
-        rArmZ = THREE.MathUtils.lerp(rArmZ, -0.32, rec);
-        rForeArmX = THREE.MathUtils.lerp(rForeArmX, -0.48, rec);
-        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 1.28, rec);
-        rForeArmZ = THREE.MathUtils.lerp(rForeArmZ, 0, rec);
-        headYaw = THREE.MathUtils.lerp(headYaw, -0.38, rec);
-      }
+      // Golpe 3: Chute circular de impacto
+      applyCircularKick(p, false);
     }
+  } else if (martinsGuardActive) {
+    // Postura de Guarda de Ferro ativa (braços cruzados em defesa frontal)
+    modelY -= 0.045 * idleFactor;
+    hipPitch += 0.08;
+    leftKneeX += 0.18;
+    rightKneeX += 0.18;
+    spinePitch += 0.1;
+    lShoulderY = -0.22;
+    lArmX = -0.16;
+    lArmY = -1.04;
+    lArmZ = -0.34;
+    lForeArmX = 0.26;
+    lForeArmY = -1.56;
+    lForeArmZ = 0.38;
+    rShoulderY = 0.22;
+    rArmX = -0.16;
+    rArmY = 1.04;
+    rArmZ = 0.34;
+    rForeArmX = 0.26;
+    rForeArmY = 1.56;
+    rForeArmZ = -0.38;
   }
 
   // Reação rápida ao sofrer dano (hit-react)
@@ -1473,7 +1865,7 @@ export function applyMartinsCombatAnimation(
   }
 
   mp.modelRoot.position.set(0, modelY, modelZ);
-  mp.modelRoot.rotation.set(0, 0, 0);
+  mp.modelRoot.rotation.set(0, modelRootRotY, 0);
   poseMartinsBone(mp.hips, hipPitch, hipYaw, hipRoll);
   poseMartinsBone(mp.leftUpLeg, leftHipX, leftHipY, leftHipZ);
   poseMartinsBone(mp.rightUpLeg, rightHipX, rightHipY, rightHipZ);
@@ -1784,6 +2176,404 @@ export interface BielAnimStateOverride {
   elapsed: number;
 }
 
+export interface TigerLocomotionParams {
+  speedNorm: number;
+  stridePhase: number;
+  accel: number;
+  stopSettle: number;
+  turnRate: number;
+  idleAlertness?: number;
+}
+
+export interface TigerTailPhysicsRuntime {
+  state: TigerTailPhysicsState;
+  config: TigerTailPhysicsConfig;
+  dt: number;
+  yaw: number;
+  vx: number;
+  vz: number;
+  turnRate: number;
+  speedNorm: number;
+}
+
+interface TigerLegAngles {
+  upperX: number;
+  upperZ: number;
+  lowerX: number;
+  pawX: number;
+  stanceWeight: number;
+}
+
+function evalTigerQuadrupedLeg(
+  cycleU: number,
+  dutyRatio: number,
+  reachFront: number,
+  pushBack: number,
+  swingTuck: number,
+  stanceAbsorb: number,
+  isFront: boolean,
+  turnOuterBias: number,
+): TigerLegAngles {
+  const u = ((cycleU % 1) + 1) % 1;
+  const duty = THREE.MathUtils.clamp(dutyRatio, 0.22, 0.78);
+  const stanceSpan = 1 + turnOuterBias * 0.16;
+  const fReach = reachFront * stanceSpan;
+  const bPush = pushBack * stanceSpan;
+
+  if (u < duty) {
+    const s = u / duty; // 0 = toque inicial à frente, 1 = impulso final atrás
+    const upperX = THREE.MathUtils.lerp(-fReach, bPush, s);
+    const midWeight = Math.sin(s * Math.PI);
+    const lowerX = isFront
+      ? stanceAbsorb * midWeight - 0.12 * s
+      : stanceAbsorb * 0.9 * midWeight - 0.24 * Math.pow(s, 1.5);
+    // Durante o apoio, a pata contrarrotaciona mantendo a almofada firme no solo e empurra no fim
+    const pushToe = Math.pow(THREE.MathUtils.clamp((s - 0.65) / 0.35, 0, 1), 1.4);
+    const pawX = -(upperX + lowerX) * 0.78 + pushToe * (isFront ? 0.24 : 0.34);
+    const stanceEdgeFade =
+      THREE.MathUtils.clamp(s / 0.08, 0, 1) *
+      THREE.MathUtils.clamp((1 - s) / 0.08, 0, 1);
+    return {
+      upperX,
+      upperZ: -turnOuterBias * 0.045 * midWeight,
+      lowerX,
+      pawX,
+      stanceWeight: 0.45 + 0.55 * stanceEdgeFade,
+    };
+  }
+
+  const sw = (u - duty) / Math.max(0.05, 1 - duty); // 0 = saída do chão, 1 = toque à frente
+  const swingSweep = (1 - Math.cos(sw * Math.PI)) * 0.5;
+  const liftCurve = Math.sin(sw * Math.PI);
+  const tuckBell = Math.pow(Math.sin(Math.min(1, sw * 1.12) * Math.PI), 1.08);
+  const upperX = THREE.MathUtils.lerp(bPush, -fReach, swingSweep);
+  const preStrikeReach = Math.pow(THREE.MathUtils.clamp((sw - 0.62) / 0.38, 0, 1), 1.3);
+  const lowerX =
+    swingTuck * tuckBell - preStrikeReach * (isFront ? 0.24 : 0.16);
+  const pawX =
+    0.48 * liftCurve - preStrikeReach * (isFront ? 0.14 : 0.1);
+  return {
+    upperX,
+    upperZ: -turnOuterBias * 0.055 * liftCurve,
+    lowerX,
+    pawX,
+    stanceWeight: 0,
+  };
+}
+
+function solveTigerLocomotionBlendSpace(
+  tRig: TaigaTigerParts,
+  elapsed: number,
+  loco: TigerLocomotionParams,
+) {
+  const s = THREE.MathUtils.clamp(loco.speedNorm, 0, 1.4);
+  const smoothTent = (x: number, left: number, peak: number, right: number) => {
+    if (x <= left || x >= right) return 0;
+    const t = x < peak ? (x - left) / (peak - left) : (right - x) / (right - peak);
+    return t * t * (3 - 2 * t);
+  };
+
+  // Blend Space 1D contínua: Idle (0) -> Caminhada (0.26) -> Trote (0.56) -> Corrida (0.94) -> Sprint (1.24+)
+  const wIdle = s <= 0 ? 1 : s < 0.24 ? 1 - (s / 0.24) * (s / 0.24) * (3 - 2 * (s / 0.24)) : 0;
+  const wWalk = smoothTent(s, 0.02, 0.26, 0.54);
+  const wTrot = smoothTent(s, 0.28, 0.56, 0.88);
+  const wRun = smoothTent(s, 0.6, 0.94, 1.2);
+  const wSprint =
+    s >= 1.22
+      ? 1
+      : s > 0.92
+        ? (() => {
+            const t = (s - 0.92) / 0.3;
+            return t * t * (3 - 2 * t);
+          })()
+        : 0;
+  const moveSum = wWalk + wTrot + wRun + wSprint;
+  const moveBlend = THREE.MathUtils.clamp(moveSum, 0, 1);
+  const invMove = moveSum > 1e-4 ? 1 / moveSum : 0;
+  const mwWalk = wWalk * invMove;
+  const mwTrot = wTrot * invMove;
+  const mwRun = wRun * invMove;
+  const mwSprint = wSprint * invMove;
+
+  // Parâmetros biomecânicos contínuos interpolados no Blend Space
+  const duty =
+    mwWalk * 0.66 + mwTrot * 0.5 + mwRun * 0.38 + mwSprint * 0.29 || 0.66;
+  const reachFront =
+    mwWalk * 0.34 + mwTrot * 0.44 + mwRun * 0.64 + mwSprint * 0.84;
+  const pushBack =
+    mwWalk * 0.32 + mwTrot * 0.42 + mwRun * 0.62 + mwSprint * 0.8;
+  const tuckF =
+    mwWalk * 0.46 + mwTrot * 0.66 + mwRun * 0.96 + mwSprint * 1.16;
+  const tuckB =
+    mwWalk * 0.44 + mwTrot * 0.62 + mwRun * 0.9 + mwSprint * 1.1;
+  const absorb =
+    mwWalk * 0.1 + mwTrot * 0.16 + mwRun * 0.24 + mwSprint * 0.28;
+
+  // Offsets de fase alinhados continuamente (sem saltos ao cruzar trote <-> galope)
+  const offFR = mwWalk * 0.5 + mwTrot * 0.5 + mwRun * 0.22 + mwSprint * 0.14;
+  const offBL = mwWalk * 0.75 + mwTrot * 0.5 + mwRun * 0.52 + mwSprint * 0.48;
+  const offBR = mwWalk * 0.25 + mwTrot * 0.0 + mwRun * -0.3 + mwSprint * -0.38;
+
+  const baseCycle = loco.stridePhase / (Math.PI * 2);
+  const turn = THREE.MathUtils.clamp(loco.turnRate, -1, 1);
+  const turnLeftBias = turn; // >0 virando à esquerda (patas direitas por fora têm passada maior)
+
+  const idleLegZero: TigerLegAngles = {
+    upperX: 0,
+    upperZ: 0,
+    lowerX: 0,
+    pawX: 0,
+    stanceWeight: 1,
+  };
+
+  const legFL =
+    moveBlend > 0.01
+      ? evalTigerQuadrupedLeg(
+          baseCycle,
+          duty,
+          reachFront,
+          pushBack,
+          tuckF,
+          absorb,
+          true,
+          -turnLeftBias,
+        )
+      : idleLegZero;
+  const legFR =
+    moveBlend > 0.01
+      ? evalTigerQuadrupedLeg(
+          baseCycle + offFR,
+          duty,
+          reachFront,
+          pushBack,
+          tuckF,
+          absorb,
+          true,
+          turnLeftBias,
+        )
+      : idleLegZero;
+  const legBL =
+    moveBlend > 0.01
+      ? evalTigerQuadrupedLeg(
+          baseCycle + offBL,
+          duty,
+          reachFront * 0.94,
+          pushBack * 1.06,
+          tuckB,
+          absorb * 0.9,
+          false,
+          -turnLeftBias,
+        )
+      : idleLegZero;
+  const legBR =
+    moveBlend > 0.01
+      ? evalTigerQuadrupedLeg(
+          baseCycle + offBR,
+          duty,
+          reachFront * 0.94,
+          pushBack * 1.06,
+          tuckB,
+          absorb * 0.9,
+          false,
+          turnLeftBias,
+        )
+      : idleLegZero;
+
+  // Idle natural: respiração torácica/abdominal, micro deslocamento de peso, orelhas e olhar atento
+  const breath = Math.sin(elapsed * 2.35);
+  const breathSubtle = Math.sin(elapsed * 1.18 + 0.7);
+  const weightShift = Math.sin(elapsed * 0.65) * 0.032 * wIdle;
+  const scanYaw =
+    (Math.sin(elapsed * 0.95) * 0.12 + Math.sin(elapsed * 0.43 + 1.4) * 0.07) *
+    wIdle;
+  const scanPitch = Math.sin(elapsed * 0.72 + 0.5) * 0.035 * wIdle;
+  const earTwitchGateL = Math.max(0, Math.sin(elapsed * 1.37) - 0.86) / 0.14;
+  const earTwitchGateR = Math.max(0, Math.sin(elapsed * 1.11 + 2.1) - 0.88) / 0.12;
+  const earTwitchL = Math.sin(elapsed * 28) * 0.14 * earTwitchGateL * wIdle;
+  const earTwitchR = Math.sin(elapsed * 31) * 0.14 * earTwitchGateR * wIdle;
+
+  // Dinâmica de coluna, pélvis e ombros por andamento
+  const walkSway = Math.sin(loco.stridePhase) * 0.05 * mwWalk * moveBlend;
+  const trotBounce = Math.sin(loco.stridePhase * 2) * 0.025 * mwTrot * moveBlend;
+  // No galope (corrida/sprint), coluna encolhe quando patas traseiras avançam e estende no lançamento
+  const gallopWave = Math.cos(loco.stridePhase);
+  const gallopFlexAmp = (mwRun * 0.14 + mwSprint * 0.24) * moveBlend;
+  const gallopSin = Math.sin(loco.stridePhase);
+
+  // Parada e aceleração: inércia corporal ao arrancar ou frear
+  const decelBrake = THREE.MathUtils.clamp(-loco.accel, 0, 1) * 0.55 + loco.stopSettle * 0.75;
+  const accelSurge = THREE.MathUtils.clamp(loco.accel, 0, 1);
+
+  const pelvisPitch =
+    wIdle * (0.015 * breathSubtle) +
+    walkSway * 0.35 +
+    trotBounce * 0.4 +
+    gallopWave * gallopFlexAmp * 0.95 -
+    decelBrake * 0.09 +
+    accelSurge * 0.08;
+  const pelvisYaw =
+    walkSway * 0.95 + gallopSin * 0.04 * (mwRun + mwSprint) * moveBlend - turn * 0.14;
+  const pelvisRoll =
+    weightShift * 0.55 + walkSway * 0.45 - turn * (0.08 + 0.12 * moveBlend);
+
+  const spinePitch =
+    wIdle * (-0.018 * breath) -
+    gallopWave * gallopFlexAmp * 1.18 +
+    decelBrake * 0.11 -
+    accelSurge * 0.09;
+  const spineYaw = -walkSway * 0.75 + turn * (0.16 + 0.14 * moveBlend);
+  const spineRoll = -weightShift * 0.25 - turn * 0.06 * moveBlend;
+
+  const chestPitch =
+    wIdle * (0.028 * breath) +
+    gallopWave * gallopFlexAmp * 0.45 +
+    mwSprint * 0.06 * moveBlend +
+    decelBrake * 0.14 -
+    accelSurge * 0.1;
+  const chestYaw = -walkSway * 0.45 + turn * (0.18 + 0.14 * moveBlend);
+  const chestRoll = weightShift * 0.65 - walkSway * 0.5 - turn * 0.08 * moveBlend;
+
+  // Estabilização da cabeça (absorve ~78% da oscilação da coluna para manter o foco estável)
+  const spinePitchTotal = pelvisPitch + spinePitch + chestPitch;
+  const neckPitch =
+    -spinePitchTotal * 0.58 +
+    wIdle * (-0.02 * breath + scanPitch * 0.5) +
+    (mwRun * 0.05 + mwSprint * 0.11) * moveBlend +
+    decelBrake * 0.06;
+  const headPitch =
+    -spinePitchTotal * 0.26 +
+    wIdle * scanPitch * 0.7 -
+    (mwRun * 0.04 + mwSprint * 0.08) * moveBlend;
+  const neckYaw = scanYaw * 0.42 + turn * (0.2 + 0.12 * moveBlend);
+  const headYaw = scanYaw * 0.58 + turn * (0.24 + 0.14 * moveBlend);
+  const headRoll = turn * (0.08 + 0.08 * moveBlend) - (pelvisRoll + spineRoll + chestRoll) * 0.55;
+
+  // Orelhas alertas em idle/trote, reclinadas aerodinamicamente no sprint
+  const sprintLayBack = (mwRun * 0.12 + mwSprint * 0.34) * moveBlend;
+  const earLX = sprintLayBack + earTwitchL;
+  const earRX = sprintLayBack + earTwitchR;
+  const earLZ = -sprintLayBack * 0.45 + earTwitchL * 0.5;
+  const earRZ = sprintLayBack * 0.45 - earTwitchR * 0.5;
+
+  // Cauda articulada (3 segmentos): anima orgânica no Idle + transição contínua para passada, galope e curvas
+  const idleTail = solveTigerTailIdlePose(elapsed, loco.idleAlertness ?? 0.15);
+  const tailMoveWeightSum = wIdle + moveBlend;
+  const idleTailW = tailMoveWeightSum > 1e-4 ? wIdle / tailMoveWeightSum : 1;
+  const moveTailW = tailMoveWeightSum > 1e-4 ? moveBlend / tailMoveWeightSum : 0;
+
+  // Durante caminhada acompanha o ritmo das passadas; no galope segue a onda da coluna
+  const walkStepScale = mwWalk * 0.11 + (mwTrot * 0.09 + mwRun * 0.08 + mwSprint * 0.07);
+  const moveTailBaseY =
+    Math.sin(loco.stridePhase) * walkStepScale - turn * 0.34;
+  const moveTailMidY =
+    Math.sin(loco.stridePhase - 0.68) * (walkStepScale * 1.35) - turn * 0.36;
+  const moveTailTipY =
+    Math.sin(loco.stridePhase - 1.38) * (walkStepScale * 1.75) - turn * 0.32;
+
+  const moveTailBaseX =
+    -0.06 * mwWalk -
+    mwTrot * 0.08 -
+    gallopWave * (mwRun * 0.18 + mwSprint * 0.26) +
+    decelBrake * 0.16 -
+    accelSurge * 0.12;
+  const moveTailMidX =
+    0.05 * mwWalk -
+    gallopWave * (mwRun * 0.2 + mwSprint * 0.28) +
+    decelBrake * 0.08;
+  const moveTailTipX =
+    0.12 * mwWalk -
+    gallopWave * (mwRun * 0.22 + mwSprint * 0.28) +
+    decelBrake * 0.1;
+
+  const tailBaseY =
+    idleTail.baseY * idleTailW + moveTailBaseY * moveTailW - turn * 0.18 * idleTailW;
+  const tailMidY =
+    idleTail.midY * idleTailW + moveTailMidY * moveTailW - turn * 0.2 * idleTailW;
+  const tailTipY =
+    idleTail.tipY * idleTailW + moveTailTipY * moveTailW - turn * 0.18 * idleTailW;
+
+  const tailBaseX =
+    idleTail.baseX * idleTailW + moveTailBaseX * moveTailW + decelBrake * 0.12 * idleTailW;
+  const tailMidX = idleTail.midX * idleTailW + moveTailMidX * moveTailW;
+  const tailTipX = idleTail.tipX * idleTailW + moveTailTipX * moveTailW;
+
+  // Postura de parada (amortece apoio com leve flexão frontal e posterior)
+  const stopFlex = loco.stopSettle * (1 - moveBlend * 0.7);
+  const flUpper = legFL.upperX * moveBlend - stopFlex * 0.14 + weightShift * 0.45;
+  const flLower = legFL.lowerX * moveBlend + stopFlex * 0.22;
+  const flPaw = legFL.pawX * moveBlend - stopFlex * 0.08;
+
+  const frUpper = legFR.upperX * moveBlend - stopFlex * 0.1 + weightShift * 0.45;
+  const frLower = legFR.lowerX * moveBlend + stopFlex * 0.2;
+  const frPaw = legFR.pawX * moveBlend - stopFlex * 0.1;
+
+  // Mantém apoio simétrico no repouso com todas as 4 patas rentes ao solo (y = 0)
+  const blUpper = legBL.upperX * moveBlend + stopFlex * 0.12;
+  const blLower = legBL.lowerX * moveBlend + stopFlex * 0.16;
+  const blPaw = legBL.pawX * moveBlend - stopFlex * 0.08;
+
+  const brUpper = legBR.upperX * moveBlend + stopFlex * 0.1;
+  const brLower = legBR.lowerX * moveBlend + stopFlex * 0.14;
+  const brPaw = legBR.pawX * moveBlend - stopFlex * 0.08;
+
+  const flStance = THREE.MathUtils.lerp(1, legFL.stanceWeight, moveBlend);
+  const frStance = THREE.MathUtils.lerp(1, legFR.stanceWeight, moveBlend);
+  const blStance = THREE.MathUtils.lerp(1, legBL.stanceWeight, moveBlend);
+  const brStance = THREE.MathUtils.lerp(1, legBR.stanceWeight, moveBlend);
+
+  return {
+    pelvisPitch,
+    pelvisYaw,
+    pelvisRoll,
+    spinePitch,
+    spineYaw,
+    spineRoll,
+    chestPitch,
+    chestYaw,
+    chestRoll,
+    neckPitch,
+    neckYaw,
+    headPitch,
+    headYaw,
+    headRoll,
+    earLX,
+    earRX,
+    earLZ,
+    earRZ,
+    tailBaseX,
+    tailBaseY,
+    tailMidX,
+    tailMidY,
+    tailTipX,
+    tailTipY,
+    flUpper,
+    flUpperZ: legFL.upperZ * moveBlend - turn * 0.05 * wIdle,
+    flLower,
+    flPaw,
+    flStance,
+    frUpper,
+    frUpperZ: legFR.upperZ * moveBlend - turn * 0.05 * wIdle,
+    frLower,
+    frPaw,
+    frStance,
+    blUpper,
+    blUpperZ: legBL.upperZ * moveBlend + turn * 0.04 * wIdle,
+    blLower,
+    blPaw,
+    blStance,
+    brUpper,
+    brUpperZ: legBR.upperZ * moveBlend + turn * 0.04 * wIdle,
+    brLower,
+    brPaw,
+    brStance,
+    airLift:
+      (mwRun * 0.065 + mwSprint * 0.14) *
+      moveBlend *
+      Math.max(0, 1 - Math.max(flStance, frStance, blStance, brStance)),
+    rootZ: accelSurge * 0.04 - decelBrake * 0.06,
+  };
+}
+
 export function applyMixamoHeroCombatAnimation(
   mp: MartinsAnimParts,
   character: CharacterId,
@@ -1804,6 +2594,13 @@ export function applyMixamoHeroCombatAnimation(
     bielStateOverride?: BielAnimStateOverride | null;
     dashProgress?: number | null;
     hurtIntensity?: number;
+    taigaTigerForm?: boolean;
+    taigaGuardActive?: boolean;
+    taigaRoarWindupProgress?: number | null;
+    taigaLeapProgress?: number | null;
+    taigaPredatorPhase?: 'pursuit' | 'slashes' | 'bite' | null;
+    tigerLocomotion?: TigerLocomotionParams | null;
+    tigerTailPhysics?: TigerTailPhysicsRuntime | null;
   },
 ): void {
   if (!mp.loaded) return;
@@ -1824,6 +2621,13 @@ export function applyMixamoHeroCombatAnimation(
     bielStateOverride = null,
     dashProgress,
     hurtIntensity = 0,
+    taigaTigerForm = false,
+    taigaGuardActive = false,
+    taigaRoarWindupProgress = null,
+    taigaLeapProgress = null,
+    taigaPredatorPhase = null,
+    tigerLocomotion = null,
+    tigerTailPhysics = null,
   } = params;
 
   const idleFactor = 1 - runBlend;
@@ -1834,6 +2638,461 @@ export function applyMixamoHeroCombatAnimation(
   const isHarley = character === 'harley';
   const isAnchie = character === 'anchie';
   const isTheo = character === 'theo';
+
+  if (isTaiga && mp.taigaHumanRoot) {
+    const showTiger = Boolean(taigaTigerForm && mp.taigaTiger);
+    mp.taigaHumanRoot.visible = !showTiger;
+    if (mp.taigaTiger) {
+      mp.taigaTiger.root.visible = showTiger;
+    }
+  }
+  if (isTaiga && mp.taigaGuardDome) {
+    mp.taigaGuardDome.visible = !taigaTigerForm && Boolean(taigaGuardActive);
+    if (mp.taigaGuardDome.visible) {
+      const pulse = 1 + Math.sin(elapsed * 7.5) * 0.04;
+      mp.taigaGuardDome.scale.setScalar(pulse);
+      mp.taigaGuardDome.rotation.y = elapsed * 1.4;
+    }
+  }
+
+  if (isTaiga && taigaTigerForm && mp.taigaTiger) {
+    const tRig = mp.taigaTiger;
+    const locoInput: TigerLocomotionParams = tigerLocomotion ?? {
+      speedNorm: runBlend * 0.94,
+      stridePhase: walkPhase,
+      accel: 0,
+      stopSettle: 0,
+      turnRate: THREE.MathUtils.clamp(turnLean * 3.5, -1, 1),
+    };
+    const pose = solveTigerLocomotionBlendSpace(tRig, elapsed, locoInput);
+
+    let extraRootY = 0;
+    let rootZ = pose.rootZ;
+    let pelvisPitch = pose.pelvisPitch;
+    let pelvisYaw = pose.pelvisYaw;
+    let pelvisRoll = pose.pelvisRoll;
+    let spinePitch = pose.spinePitch;
+    let spineYaw = pose.spineYaw;
+    let spineRoll = pose.spineRoll;
+    let chestPitch = pose.chestPitch;
+    let chestYaw = pose.chestYaw;
+    let chestRoll = pose.chestRoll;
+    let neckPitch = pose.neckPitch;
+    let neckYaw = pose.neckYaw;
+    let headPitch = pose.headPitch;
+    let headYaw = pose.headYaw;
+    let headRoll = pose.headRoll;
+    let earLX = pose.earLX;
+    let earRX = pose.earRX;
+    let earLZ = pose.earLZ;
+    let earRZ = pose.earRZ;
+    let tailBaseX = pose.tailBaseX;
+    let tailBaseY = pose.tailBaseY;
+    let tailMidX = pose.tailMidX;
+    let tailMidY = pose.tailMidY;
+    let tailTipX = pose.tailTipX;
+    let tailTipY = pose.tailTipY;
+
+    let flUpper = pose.flUpper;
+    let flUpperZ = pose.flUpperZ;
+    let flLower = pose.flLower;
+    let flPaw = pose.flPaw;
+    let frUpper = pose.frUpper;
+    let frUpperZ = pose.frUpperZ;
+    let frLower = pose.frLower;
+    let frPaw = pose.frPaw;
+    let blUpper = pose.blUpper;
+    const blUpperZ = pose.blUpperZ;
+    let blLower = pose.blLower;
+    let blPaw = pose.blPaw;
+    let brUpper = pose.brUpper;
+    const brUpperZ = pose.brUpperZ;
+    let brLower = pose.brLower;
+    let brPaw = pose.brPaw;
+
+    let flStance = pose.flStance;
+    let frStance = pose.frStance;
+    let blStance = pose.blStance;
+    let brStance = pose.brStance;
+    let isAirborneAction = false;
+
+    if (taigaLeapProgress !== null && taigaLeapProgress !== undefined) {
+      const p = Math.max(0, Math.min(1, taigaLeapProgress));
+      isAirborneAction = true;
+      extraRootY = Math.sin(p * Math.PI) * 1.65;
+      const arch = p < 0.45 ? p / 0.45 : 1 - (p - 0.45) / 0.55;
+      pelvisPitch = THREE.MathUtils.lerp(0.18, -0.32, arch);
+      spinePitch = p < 0.45 ? -0.22 : 0.24;
+      chestPitch = p < 0.45 ? -0.18 : 0.22;
+      headPitch = p < 0.45 ? 0.12 : -0.14;
+      earLX = 0.34;
+      earRX = 0.34;
+      flUpper = p < 0.5 ? -0.84 : 0.52;
+      frUpper = p < 0.5 ? -0.82 : 0.5;
+      flLower = p < 0.5 ? 0.18 : 0.65;
+      frLower = p < 0.5 ? 0.18 : 0.65;
+      blUpper = p < 0.5 ? 0.72 : -0.42;
+      brUpper = p < 0.5 ? 0.72 : -0.42;
+      blLower = p < 0.5 ? -0.25 : 0.85;
+      brLower = p < 0.5 ? -0.25 : 0.85;
+      tailBaseX = -0.26;
+      tailMidX = -0.2;
+      flStance = 0;
+      frStance = 0;
+      blStance = 0;
+      brStance = 0;
+    } else if (taigaRoarWindupProgress !== null && taigaRoarWindupProgress !== undefined) {
+      const w = Math.max(0, Math.min(1, taigaRoarWindupProgress));
+      pelvisPitch = THREE.MathUtils.lerp(pelvisPitch, 0.14, w);
+      spinePitch = THREE.MathUtils.lerp(spinePitch, 0.16, w);
+      chestPitch = THREE.MathUtils.lerp(chestPitch, 0.12, w);
+      headPitch = THREE.MathUtils.lerp(headPitch, 0.18, w);
+      earLX = THREE.MathUtils.lerp(earLX, 0.38, w);
+      earRX = THREE.MathUtils.lerp(earRX, 0.38, w);
+      flUpper = THREE.MathUtils.lerp(flUpper, -0.34, w);
+      frUpper = THREE.MathUtils.lerp(frUpper, -0.34, w);
+      flLower = THREE.MathUtils.lerp(flLower, 0.52, w);
+      frLower = THREE.MathUtils.lerp(frLower, 0.52, w);
+      blUpper = THREE.MathUtils.lerp(blUpper, 0.24, w);
+      brUpper = THREE.MathUtils.lerp(brUpper, 0.24, w);
+      blLower = THREE.MathUtils.lerp(blLower, 0.38, w);
+      brLower = THREE.MathUtils.lerp(brLower, 0.38, w);
+    } else if (taigaPredatorPhase) {
+      if (taigaPredatorPhase === 'pursuit') {
+        const sprintPose = solveTigerLocomotionBlendSpace(tRig, elapsed, {
+          speedNorm: 1.32,
+          stridePhase: (elapsed * 19.5) % (Math.PI * 2),
+          accel: 0.65,
+          stopSettle: 0,
+          turnRate: locoInput.turnRate,
+        });
+        pelvisPitch = sprintPose.pelvisPitch;
+        spinePitch = sprintPose.spinePitch;
+        chestPitch = sprintPose.chestPitch;
+        neckPitch = sprintPose.neckPitch;
+        headPitch = sprintPose.headPitch;
+        earLX = 0.4;
+        earRX = 0.4;
+        flUpper = sprintPose.flUpper;
+        flLower = sprintPose.flLower;
+        flPaw = sprintPose.flPaw;
+        frUpper = sprintPose.frUpper;
+        frLower = sprintPose.frLower;
+        frPaw = sprintPose.frPaw;
+        blUpper = sprintPose.blUpper;
+        blLower = sprintPose.blLower;
+        blPaw = sprintPose.blPaw;
+        brUpper = sprintPose.brUpper;
+        brLower = sprintPose.brLower;
+        brPaw = sprintPose.brPaw;
+        flStance = sprintPose.flStance;
+        frStance = sprintPose.frStance;
+        blStance = sprintPose.blStance;
+        brStance = sprintPose.brStance;
+        extraRootY = sprintPose.airLift;
+      } else if (taigaPredatorPhase === 'slashes') {
+        const swipe = Math.sin(elapsed * 26);
+        rootZ += 0.14;
+        chestYaw = swipe * 0.42;
+        spineYaw = swipe * 0.24;
+        headYaw = -swipe * 0.14;
+        earLX = 0.34;
+        earRX = 0.34;
+        if (swipe > 0) {
+          flUpper = -0.96;
+          flLower = 0.45;
+          flStance = 0;
+          frUpper = 0.18;
+          frStance = 1;
+        } else {
+          frUpper = -0.96;
+          frLower = 0.45;
+          frStance = 0;
+          flUpper = 0.18;
+          flStance = 1;
+        }
+      } else {
+        rootZ += 0.24;
+        pelvisPitch = 0.12;
+        spinePitch = 0.12;
+        chestPitch = 0.16;
+        neckPitch = -0.18;
+        headPitch = -0.22;
+        earLX = 0.38;
+        earRX = 0.38;
+        flUpper = -0.74;
+        flLower = 0.56;
+        frUpper = -0.74;
+        frLower = 0.56;
+        flStance = 0;
+        frStance = 0;
+      }
+    } else if (dashProgress !== null && dashProgress !== undefined) {
+      const surge =
+        dashProgress < 0.7
+          ? Math.sin(((dashProgress / 0.7) * Math.PI) / 2)
+          : 1 - (dashProgress - 0.7) / 0.3;
+      isAirborneAction = true;
+      extraRootY = 0.18 * Math.sin(dashProgress * Math.PI);
+      rootZ += 0.2 * surge;
+      pelvisPitch = 0.18 * surge;
+      spinePitch = -0.18 * surge;
+      chestPitch = -0.08 * surge;
+      earLX = THREE.MathUtils.lerp(earLX, 0.36, surge);
+      earRX = THREE.MathUtils.lerp(earRX, 0.36, surge);
+      flUpper = -0.78 * surge;
+      frUpper = -0.74 * surge;
+      flLower = 0.35 * surge;
+      frLower = 0.35 * surge;
+      blUpper = 0.68 * surge;
+      brUpper = 0.66 * surge;
+      flStance = 0;
+      frStance = 0;
+      blStance = 0;
+      brStance = 0;
+    } else if (skillProgress !== null && skillProgress !== undefined && skillKind) {
+      const p = skillProgress;
+      if (skillKind === 'bolaDeFogo') {
+        const env =
+          p < 0.5 ? Math.sin(((p / 0.5) * Math.PI) / 2) : 1 - (p - 0.5) / 0.5;
+        const isB = skillVariant === 'stepB';
+        rootZ += 0.2 * env;
+        chestYaw = THREE.MathUtils.lerp(chestYaw, (isB ? -0.46 : 0.46), env);
+        spineYaw = THREE.MathUtils.lerp(spineYaw, (isB ? -0.22 : 0.22), env);
+        chestPitch = THREE.MathUtils.lerp(chestPitch, 0.14, env);
+        earLX = THREE.MathUtils.lerp(earLX, 0.32, env);
+        earRX = THREE.MathUtils.lerp(earRX, 0.32, env);
+        if (isB) {
+          flUpper = THREE.MathUtils.lerp(flUpper, -1.04, env);
+          flLower = THREE.MathUtils.lerp(flLower, 0.42, env);
+          flPaw = THREE.MathUtils.lerp(flPaw, 0.35, env);
+          flStance *= 1 - env;
+        } else {
+          frUpper = THREE.MathUtils.lerp(frUpper, -1.04, env);
+          frLower = THREE.MathUtils.lerp(frLower, 0.42, env);
+          frPaw = THREE.MathUtils.lerp(frPaw, 0.35, env);
+          frStance *= 1 - env;
+        }
+      } else if (skillKind === 'estacaDeGelo') {
+        const roarEnv =
+          p < 0.4 ? Math.sin(((p / 0.4) * Math.PI) / 2) : 1 - (p - 0.4) / 0.6;
+        pelvisPitch = THREE.MathUtils.lerp(pelvisPitch, -0.16, roarEnv);
+        spinePitch = THREE.MathUtils.lerp(spinePitch, -0.18, roarEnv);
+        chestPitch = THREE.MathUtils.lerp(chestPitch, -0.22, roarEnv);
+        neckPitch = THREE.MathUtils.lerp(neckPitch, -0.26, roarEnv);
+        headPitch = THREE.MathUtils.lerp(headPitch, -0.32, roarEnv);
+        earLX = THREE.MathUtils.lerp(earLX, 0.42, roarEnv);
+        earRX = THREE.MathUtils.lerp(earRX, 0.42, roarEnv);
+        flUpper = THREE.MathUtils.lerp(flUpper, -0.45, roarEnv);
+        frUpper = THREE.MathUtils.lerp(frUpper, -0.45, roarEnv);
+        flLower = THREE.MathUtils.lerp(flLower, 0.48, roarEnv);
+        frLower = THREE.MathUtils.lerp(frLower, 0.48, roarEnv);
+        flStance *= 1 - roarEnv * 0.85;
+        frStance *= 1 - roarEnv * 0.85;
+      } else if (skillKind === 'laminaDeAgua') {
+        isAirborneAction = true;
+        extraRootY = Math.sin(p * Math.PI) * 1.45;
+        pelvisPitch = p < 0.45 ? -0.26 : 0.24;
+        spinePitch = p < 0.45 ? -0.18 : 0.2;
+        flUpper = p < 0.5 ? -0.82 : 0.54;
+        frUpper = p < 0.5 ? -0.82 : 0.54;
+        blUpper = 0.68;
+        brUpper = 0.68;
+        flStance = 0;
+        frStance = 0;
+        blStance = 0;
+        brStance = 0;
+      } else {
+        const lunge = Math.sin(p * Math.PI);
+        rootZ += 0.24 * lunge;
+        spinePitch = THREE.MathUtils.lerp(spinePitch, 0.16, lunge);
+        chestPitch = THREE.MathUtils.lerp(chestPitch, 0.14, lunge);
+        flUpper = THREE.MathUtils.lerp(flUpper, -0.94, lunge);
+        frUpper = THREE.MathUtils.lerp(frUpper, -0.94, lunge);
+        flStance *= 1 - lunge;
+        frStance *= 1 - lunge;
+      }
+    } else if (attackProgress !== null) {
+      const p = attackProgress;
+      const env =
+        p < 0.48 ? Math.sin(((p / 0.48) * Math.PI) / 2) : 1 - (p - 0.48) / 0.52;
+      rootZ += 0.16 * env;
+      earLX = THREE.MathUtils.lerp(earLX, 0.28, env);
+      earRX = THREE.MathUtils.lerp(earRX, 0.28, env);
+      if (comboStep === 0) {
+        chestYaw = THREE.MathUtils.lerp(chestYaw, 0.42, env);
+        spineYaw = THREE.MathUtils.lerp(spineYaw, 0.2, env);
+        frUpper = THREE.MathUtils.lerp(frUpper, -1.0, env);
+        frLower = THREE.MathUtils.lerp(frLower, 0.4, env);
+        frPaw = THREE.MathUtils.lerp(frPaw, 0.34, env);
+        frStance *= 1 - env;
+      } else if (comboStep === 1) {
+        chestYaw = THREE.MathUtils.lerp(chestYaw, -0.42, env);
+        spineYaw = THREE.MathUtils.lerp(spineYaw, -0.2, env);
+        flUpper = THREE.MathUtils.lerp(flUpper, -1.0, env);
+        flLower = THREE.MathUtils.lerp(flLower, 0.4, env);
+        flPaw = THREE.MathUtils.lerp(flPaw, 0.34, env);
+        flStance *= 1 - env;
+      } else {
+        extraRootY += Math.sin(p * Math.PI) * 0.16;
+        pelvisPitch = THREE.MathUtils.lerp(pelvisPitch, 0.14, env);
+        chestPitch = THREE.MathUtils.lerp(chestPitch, 0.16, env);
+        headPitch = THREE.MathUtils.lerp(headPitch, -0.22, env);
+        flUpper = THREE.MathUtils.lerp(flUpper, -0.92, env);
+        frUpper = THREE.MathUtils.lerp(frUpper, -0.92, env);
+        flLower = THREE.MathUtils.lerp(flLower, 0.44, env);
+        frLower = THREE.MathUtils.lerp(frLower, 0.44, env);
+        flStance *= 1 - env;
+        frStance *= 1 - env;
+      }
+    }
+
+    if (hurtIntensity > 0.02) {
+      const flinch = Math.min(1, hurtIntensity);
+      spinePitch -= 0.16 * flinch;
+      chestPitch -= 0.12 * flinch;
+      headPitch -= 0.12 * flinch;
+      earLX = Math.max(earLX, 0.36 * flinch);
+      earRX = Math.max(earRX, 0.36 * flinch);
+      rootZ -= 0.08 * flinch;
+    }
+
+    if (tigerTailPhysics) {
+      const resolvedTail = stepTigerTailPhysics(
+        tigerTailPhysics.state,
+        {
+          dt: tigerTailPhysics.dt,
+          elapsed,
+          yaw: tigerTailPhysics.yaw,
+          vx: tigerTailPhysics.vx,
+          vz: tigerTailPhysics.vz,
+          turnRate: tigerTailPhysics.turnRate,
+          speedNorm: tigerTailPhysics.speedNorm,
+          verticalY: extraRootY + pose.airLift,
+          isAirborne: isAirborneAction,
+          basePose: {
+            baseX: tailBaseX,
+            baseY: tailBaseY,
+            midX: tailMidX,
+            midY: tailMidY,
+            tipX: tailTipX,
+            tipY: tailTipY,
+          },
+        },
+        tigerTailPhysics.config,
+      );
+      tailBaseX = resolvedTail.baseX;
+      tailBaseY = resolvedTail.baseY;
+      tailMidX = resolvedTail.midX;
+      tailMidY = resolvedTail.midY;
+      tailTipX = resolvedTail.tipX;
+      tailTipY = resolvedTail.tipY;
+    }
+
+    mp.modelRoot.position.set(0, 0, 0);
+    mp.modelRoot.rotation.set(0, 0, 0);
+    tRig.root.position.set(0, 0, rootZ);
+
+    if (tRig.pelvis) tRig.pelvis.rotation.set(pelvisPitch, pelvisYaw, pelvisRoll);
+    if (tRig.spine) tRig.spine.rotation.set(spinePitch, spineYaw, spineRoll);
+    if (tRig.chest) tRig.chest.rotation.set(chestPitch, chestYaw, chestRoll);
+    if (tRig.neck) tRig.neck.rotation.set(neckPitch, neckYaw, 0);
+    if (tRig.head) tRig.head.rotation.set(headPitch, headYaw, headRoll);
+    if (tRig.earL) tRig.earL.rotation.set(earLX, 0, earLZ);
+    if (tRig.earR) tRig.earR.rotation.set(earRX, 0, earRZ);
+    if (tRig.tailBase) tRig.tailBase.rotation.set(tailBaseX, tailBaseY, 0);
+    if (tRig.tailMid) tRig.tailMid.rotation.set(tailMidX, tailMidY, 0);
+    if (tRig.tailTip) tRig.tailTip.rotation.set(tailTipX, tailTipY, 0);
+
+    if (tRig.shoulderL) tRig.shoulderL.rotation.set(flUpper, 0, flUpperZ);
+    if (tRig.forearmL) tRig.forearmL.rotation.set(flLower, 0, 0);
+    if (tRig.pawFL) tRig.pawFL.rotation.set(flPaw, 0, 0);
+    if (tRig.shoulderR) tRig.shoulderR.rotation.set(frUpper, 0, frUpperZ);
+    if (tRig.forearmR) tRig.forearmR.rotation.set(frLower, 0, 0);
+    if (tRig.pawFR) tRig.pawFR.rotation.set(frPaw, 0, 0);
+
+    if (tRig.hipL) tRig.hipL.rotation.set(blUpper, 0, blUpperZ);
+    if (tRig.kneeL) tRig.kneeL.rotation.set(blLower, 0, 0);
+    if (tRig.pawBL) tRig.pawBL.rotation.set(blPaw, 0, 0);
+    if (tRig.hipR) tRig.hipR.rotation.set(brUpper, 0, brUpperZ);
+    if (tRig.kneeR) tRig.kneeR.rotation.set(brLower, 0, 0);
+    if (tRig.pawBR) tRig.pawBR.rotation.set(brPaw, 0, 0);
+
+    // Fixação FK ao solo: garante que patas em apoio fiquem exatamente em y = 0 sem afundar ou flutuar
+    tRig.root.updateMatrixWorld(true);
+    const rootWorldY = tRig.root.matrixWorld.elements[13];
+    const soleFL = tRig.pawFL
+      ? tRig.pawFL.matrixWorld.elements[13] - rootWorldY - tRig.soleHeights.fl
+      : 0;
+    const soleFR = tRig.pawFR
+      ? tRig.pawFR.matrixWorld.elements[13] - rootWorldY - tRig.soleHeights.fr
+      : 0;
+    const soleBL = tRig.pawBL
+      ? tRig.pawBL.matrixWorld.elements[13] - rootWorldY - tRig.soleHeights.bl
+      : 0;
+    const soleBR = tRig.pawBR
+      ? tRig.pawBR.matrixWorld.elements[13] - rootWorldY - tRig.soleHeights.br
+      : 0;
+
+    const minAnySole = Math.min(soleFL, soleFR, soleBL, soleBR);
+    const antiClipY = Math.max(0, -minAnySole);
+    let minStanceSole = Infinity;
+    if (flStance > 0.15) minStanceSole = Math.min(minStanceSole, soleFL);
+    if (frStance > 0.15) minStanceSole = Math.min(minStanceSole, soleFR);
+    if (blStance > 0.15) minStanceSole = Math.min(minStanceSole, soleBL);
+    if (brStance > 0.15) minStanceSole = Math.min(minStanceSole, soleBR);
+    const maxStanceW = Math.max(flStance, frStance, blStance, brStance);
+
+    let rootY = antiClipY;
+    if (!isAirborneAction && Number.isFinite(minStanceSole)) {
+      const plantedRootY = Math.max(antiClipY, -minStanceSole);
+      rootY = THREE.MathUtils.lerp(
+        antiClipY + pose.airLift,
+        plantedRootY,
+        THREE.MathUtils.clamp(maxStanceW, 0, 1),
+      );
+    }
+    const finalRootOffsetY = rootY + extraRootY;
+    tRig.root.position.y = finalRootOffsetY;
+
+    // Colisão da cauda contra o solo: impede que qualquer segmento atravesse o chão
+    const tailFloorClearance = 0.07;
+    const tailBaseRelY = tRig.tailBase
+      ? tRig.tailBase.matrixWorld.elements[13] - rootWorldY + finalRootOffsetY
+      : 1;
+    const tailMidRelY = tRig.tailMid
+      ? tRig.tailMid.matrixWorld.elements[13] - rootWorldY + finalRootOffsetY
+      : 1;
+    const tailTipRelY = tRig.tailTip
+      ? tRig.tailTip.matrixWorld.elements[13] - rootWorldY + finalRootOffsetY
+      : 1;
+    const minTailY = Math.min(tailBaseRelY, tailMidRelY, tailTipRelY);
+    if (minTailY < tailFloorClearance) {
+      const deficit = tailFloorClearance - minTailY;
+      const liftAngle = Math.min(0.62, deficit * 3.4);
+      if (tRig.tailBase) tRig.tailBase.rotation.x += liftAngle * 0.45;
+      if (tRig.tailMid) tRig.tailMid.rotation.x += liftAngle * 0.65;
+      if (tRig.tailTip) tRig.tailTip.rotation.x += liftAngle * 0.8;
+      if (tigerTailPhysics) {
+        for (let i = 0; i < 3; i++) {
+          if (tigerTailPhysics.state.pitchVels[i] < 0) {
+            tigerTailPhysics.state.pitchVels[i] *= 0.2;
+          }
+          if (tigerTailPhysics.state.pitchOffsets[i] < 0) {
+            tigerTailPhysics.state.pitchOffsets[i] = Math.min(
+              0,
+              tigerTailPhysics.state.pitchOffsets[i] + liftAngle * 0.35,
+            );
+          }
+        }
+      }
+    }
+
+    tRig.auraRing.rotation.z = elapsed * 1.8;
+    const auraScale = 1 + Math.sin(elapsed * 5) * 0.05;
+    tRig.auraRing.scale.set(auraScale, auraScale, 1);
+    return;
+  }
 
   const swaySpeed = isBaldur ? 1.8 : isAriana ? 2.0 : isTaiga ? 2.6 : 2.25;
   const breath = boxerIdlePulse === 0 ? 0 : Math.sin(elapsed * swaySpeed);
@@ -2150,6 +3409,68 @@ export function applyMixamoHeroCombatAnimation(
         rArmZ = THREE.MathUtils.lerp(rArmZ, -0.48, raise);
         rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.28, raise);
       }
+    } else if (isTaiga) {
+      if (skillKind === 'bolaDeFogo') {
+        // Q — Corte Incandescente (giro circular com a foice dupla; reativação gira no sentido oposto)
+        const dir = skillVariant === 'recast' ? -1 : 1;
+        const env = p < 0.72 ? Math.sin(((p / 0.72) * Math.PI) / 2) : 1 - (p - 0.72) / 0.28;
+        modelZ += 0.14 * env;
+        hipYaw = dir * p * Math.PI * 2.0;
+        spineYaw = dir * 0.42 * env;
+        spinePitch = THREE.MathUtils.lerp(spinePitch, 0.2, env);
+        rArmY = THREE.MathUtils.lerp(rArmY, 1.15, env);
+        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.42, env);
+        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.18, env);
+        lArmY = THREE.MathUtils.lerp(lArmY, -0.82, env);
+        lArmZ = THREE.MathUtils.lerp(lArmZ, -0.62, env);
+      } else if (skillKind === 'estacaDeGelo') {
+        // W — Bênção da Guardiã: ergue a foice dupla na frente do peito invocando o escudo divino
+        const env = p < 0.5 ? Math.sin(((p / 0.5) * Math.PI) / 2) : 1 - (p - 0.5) / 0.5;
+        spinePitch = THREE.MathUtils.lerp(spinePitch, -0.08, env);
+        lArmY = THREE.MathUtils.lerp(lArmY, -1.04, env);
+        lArmZ = THREE.MathUtils.lerp(lArmZ, -0.36, env);
+        lForeArmY = THREE.MathUtils.lerp(lForeArmY, -1.18, env);
+        rArmY = THREE.MathUtils.lerp(rArmY, 1.04, env);
+        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.36, env);
+        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 1.18, env);
+      } else if (skillKind === 'laminaDeAgua') {
+        // E — Investida Flamejante: avança inclinada segurando a foice dupla lateralmente
+        const env = Math.sin(Math.min(1, p / 0.85) * Math.PI);
+        modelY -= 0.14 * env;
+        modelZ += 0.18 * env;
+        spinePitch = THREE.MathUtils.lerp(spinePitch, 0.36, env);
+        spineYaw = THREE.MathUtils.lerp(spineYaw, -0.34, env);
+        rArmY = THREE.MathUtils.lerp(rArmY, -0.25, env);
+        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.88, env);
+        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.32, env);
+        lArmY = THREE.MathUtils.lerp(lArmY, -0.68, env);
+        lArmZ = THREE.MathUtils.lerp(lArmZ, -0.82, env);
+      } else {
+        // R — Julgamento Celestial: ergue a foice no alto com salto e golpeia o chão com força divina
+        if (p < 0.42) {
+          const rise = Math.sin(((p / 0.42) * Math.PI) / 2);
+          modelY += 0.46 * rise;
+          spinePitch = THREE.MathUtils.lerp(spinePitch, -0.22, rise);
+          rArmY = THREE.MathUtils.lerp(rArmY, 0.55, rise);
+          rArmZ = THREE.MathUtils.lerp(rArmZ, -0.68, rise);
+          rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.25, rise);
+          lArmY = THREE.MathUtils.lerp(lArmY, -0.55, rise);
+          lArmZ = THREE.MathUtils.lerp(lArmZ, 0.68, rise);
+        } else if (p < 0.72) {
+          const slam = 1 - Math.pow(1 - (p - 0.42) / 0.3, 2.5);
+          modelY += 0.46 * (1 - slam) - 0.12 * slam;
+          modelZ += 0.2 * slam;
+          spinePitch = THREE.MathUtils.lerp(-0.22, 0.44, slam);
+          rArmY = THREE.MathUtils.lerp(0.55, 1.32, slam);
+          rArmZ = THREE.MathUtils.lerp(-0.68, 0.28, slam);
+          lArmY = THREE.MathUtils.lerp(-0.55, -1.24, slam);
+          lArmZ = THREE.MathUtils.lerp(0.68, -0.28, slam);
+        } else {
+          const rec = 1 - (p - 0.72) / 0.28;
+          modelY -= 0.12 * rec;
+          spinePitch = THREE.MathUtils.lerp(spinePitch, 0.44, rec);
+        }
+      }
     } else if (skillKind === 'bolaDeFogo') {
       if (p < 0.28) {
         const ease = Math.sin(((p / 0.28) * Math.PI) / 2);
@@ -2393,37 +3714,42 @@ export function applyMixamoHeroCombatAnimation(
         }
       }
     } else if (isTaiga) {
-      // Fera Selvagem (3 golpes de garra ferozes)
+      // Taiga Paladina — ataques amplos com a Foice Dupla
       if (comboStep === 0) {
-        const snap = p < 0.5 ? Math.sin(((p / 0.5) * Math.PI) / 2) : 1 - (p - 0.5) / 0.5;
+        const snap = p < 0.48 ? Math.sin(((p / 0.48) * Math.PI) / 2) : 1 - (p - 0.48) / 0.52;
         modelZ += 0.14 * snap;
-        spineYaw = THREE.MathUtils.lerp(spineYaw, 0.48, snap);
-        spinePitch = THREE.MathUtils.lerp(spinePitch, 0.26, snap);
-        rArmY = THREE.MathUtils.lerp(rArmY, 1.38, snap);
-        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.25, snap);
-        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.22, snap);
-        fistCurl = 0.45;
+        hipYaw = THREE.MathUtils.lerp(hipYaw, 0.36, snap);
+        spineYaw = THREE.MathUtils.lerp(spineYaw, 0.58, snap);
+        spinePitch = THREE.MathUtils.lerp(spinePitch, 0.22, snap);
+        rArmY = THREE.MathUtils.lerp(-0.35, 1.38, snap);
+        rArmZ = THREE.MathUtils.lerp(0.62, 0.18, snap);
+        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.18, snap);
+        lArmY = THREE.MathUtils.lerp(lArmY, -0.82, snap);
+        lArmZ = THREE.MathUtils.lerp(lArmZ, -0.65, snap);
+        fistCurl = 0.72;
       } else if (comboStep === 1) {
-        const snap = p < 0.5 ? Math.sin(((p / 0.5) * Math.PI) / 2) : 1 - (p - 0.5) / 0.5;
+        const snap = p < 0.48 ? Math.sin(((p / 0.48) * Math.PI) / 2) : 1 - (p - 0.48) / 0.52;
         modelZ += 0.16 * snap;
-        spineYaw = THREE.MathUtils.lerp(spineYaw, -0.48, snap);
-        spinePitch = THREE.MathUtils.lerp(spinePitch, 0.26, snap);
-        lArmY = THREE.MathUtils.lerp(lArmY, -1.38, snap);
-        lArmZ = THREE.MathUtils.lerp(lArmZ, -0.25, snap);
-        lForeArmY = THREE.MathUtils.lerp(lForeArmY, -0.22, snap);
-        fistCurl = 0.45;
+        hipYaw = THREE.MathUtils.lerp(hipYaw, -0.36, snap);
+        spineYaw = THREE.MathUtils.lerp(spineYaw, -0.54, snap);
+        spinePitch = THREE.MathUtils.lerp(spinePitch, 0.24, snap);
+        rArmY = THREE.MathUtils.lerp(1.2, -0.22, snap);
+        rArmZ = THREE.MathUtils.lerp(0.18, 0.74, snap);
+        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.32, snap);
+        lArmY = THREE.MathUtils.lerp(lArmY, -0.95, snap);
+        fistCurl = 0.72;
       } else {
-        const pounce = p < 0.55 ? Math.sin(((p / 0.55) * Math.PI) / 2) : 1 - (p - 0.55) / 0.45;
-        modelY += Math.sin(pounce * Math.PI) * 0.14;
-        modelZ += 0.24 * pounce;
-        spinePitch = THREE.MathUtils.lerp(spinePitch, 0.36, pounce);
-        lArmY = THREE.MathUtils.lerp(lArmY, -1.28, pounce);
-        lArmZ = THREE.MathUtils.lerp(lArmZ, -0.32, pounce);
-        lForeArmY = THREE.MathUtils.lerp(lForeArmY, -0.25, pounce);
-        rArmY = THREE.MathUtils.lerp(rArmY, 1.28, pounce);
-        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.32, pounce);
-        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.25, pounce);
-        fistCurl = 0.4;
+        // Giro de execução com as duas lâminas
+        const spin = p < 0.55 ? Math.sin(((p / 0.55) * Math.PI) / 2) : 1 - (p - 0.55) / 0.45;
+        modelY += Math.sin(spin * Math.PI) * 0.14;
+        modelZ += 0.24 * spin;
+        hipYaw = p * Math.PI * 1.85;
+        spinePitch = THREE.MathUtils.lerp(spinePitch, 0.34, spin);
+        rArmY = THREE.MathUtils.lerp(rArmY, 1.24, spin);
+        rArmZ = THREE.MathUtils.lerp(rArmZ, 0.44, spin);
+        rForeArmY = THREE.MathUtils.lerp(rForeArmY, 0.15, spin);
+        lArmY = THREE.MathUtils.lerp(lArmY, -0.95, spin);
+        fistCurl = 0.76;
       }
     } else {
       // Harley: Brawler ágil de 3 golpes
@@ -2839,6 +4165,15 @@ export function applyMixamoHeroCombatAnimation(
   setMartinsFistCurl(mp, fistCurl);
   if (isBiel && bielGesture !== 'default') {
     setBielHandGesture(mp.rightFingers, 'Right', bielGesture, bielPinchAmt);
+  }
+
+  if (isTaiga && mp.taigaScytheBladeMats) {
+    const attacking = attackProgress !== null;
+    const casting = skillProgress !== null && skillProgress !== undefined;
+    const flameBoost = attacking ? 2.4 : casting ? 3.0 : taigaGuardActive ? 2.1 : 1.35;
+    for (const bm of mp.taigaScytheBladeMats) {
+      bm.emissiveIntensity = flameBoost + Math.sin(elapsed * 6.5) * 0.22;
+    }
   }
 
   // Coreografia flutuante do Grimório do Biel (totalmente independente dos ossos da mão)
@@ -3595,6 +4930,108 @@ function createBielGrimoireMesh(): {
     flipPages,
     inkOrb,
     hullMats: [leatherMat, goldMat],
+  };
+}
+
+function createTaigaDoubleScytheMesh(): {
+  scythe: THREE.Group;
+  bladeMats: THREE.MeshStandardMaterial[];
+} {
+  const scythe = new THREE.Group();
+  scythe.name = 'TaigaDoubleScythe';
+
+  const shaftMat = new THREE.MeshStandardMaterial({
+    color: 0x292524,
+    roughness: 0.42,
+    metalness: 0.72,
+  });
+  const goldMat = new THREE.MeshStandardMaterial({
+    color: 0xfbbf24,
+    emissive: 0xb45309,
+    emissiveIntensity: 0.35,
+    roughness: 0.28,
+    metalness: 0.85,
+  });
+  const gripMat = new THREE.MeshStandardMaterial({
+    color: 0x991b1b,
+    roughness: 0.72,
+    metalness: 0.1,
+  });
+  const bladeCoreMat = new THREE.MeshStandardMaterial({
+    color: 0xfef3c7,
+    emissive: 0xf97316,
+    emissiveIntensity: 1.5,
+    roughness: 0.2,
+    metalness: 0.75,
+  });
+  const bladeEdgeMat = new THREE.MeshStandardMaterial({
+    color: 0xfde047,
+    emissive: 0xef4444,
+    emissiveIntensity: 1.7,
+    roughness: 0.16,
+    metalness: 0.65,
+  });
+
+  // Haste longa balanceada no centro (y = 0)
+  const shaft = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.017, 0.017, 1.72, 10),
+    shaftMat,
+  );
+  const grip = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.023, 0.023, 0.34, 10),
+    gripMat,
+  );
+  scythe.add(shaft, grip);
+
+  for (const cy of [-0.84, -0.19, 0.19, 0.84]) {
+    const collar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.027, 0.027, 0.036, 10),
+      goldMat,
+    );
+    collar.position.y = cy;
+    scythe.add(collar);
+  }
+
+  const bladeShape = new THREE.Shape();
+  bladeShape.moveTo(0, 0);
+  bladeShape.quadraticCurveTo(0.24, 0.16, 0.56, 0.03);
+  bladeShape.quadraticCurveTo(0.76, -0.06, 0.9, -0.28);
+  bladeShape.quadraticCurveTo(0.64, -0.02, 0.34, 0.04);
+  bladeShape.quadraticCurveTo(0.14, 0.04, 0, -0.055);
+  bladeShape.closePath();
+
+  const bladeGeo = new THREE.ExtrudeGeometry(bladeShape, {
+    depth: 0.018,
+    bevelEnabled: true,
+    bevelThickness: 0.005,
+    bevelSize: 0.006,
+    bevelSegments: 2,
+  });
+  bladeGeo.translate(0, 0, -0.009);
+
+  // Lâmina superior (+Y) e lâmina inferior oposta (-Y)
+  for (const end of [1, -1]) {
+    const head = new THREE.Group();
+    head.position.y = end * 0.84;
+    if (end === -1) {
+      head.rotation.z = Math.PI;
+    }
+    const jewel = new THREE.Mesh(new THREE.OctahedronGeometry(0.044, 0), bladeEdgeMat);
+    jewel.position.set(0, 0.03, 0);
+    const blade = new THREE.Mesh(bladeGeo, bladeCoreMat);
+    const edgeGlow = new THREE.Mesh(
+      new THREE.TorusGeometry(0.32, 0.009, 6, 18, Math.PI * 0.72),
+      bladeEdgeMat,
+    );
+    edgeGlow.position.set(0.36, -0.11, 0);
+    edgeGlow.rotation.z = 0.22;
+    head.add(jewel, blade, edgeGlow);
+    scythe.add(head);
+  }
+
+  return {
+    scythe,
+    bladeMats: [bladeCoreMat, bladeEdgeMat],
   };
 }
 
@@ -4710,14 +6147,207 @@ export interface CharacterRig {
   mixamoHeroParts?: MartinsAnimParts;
   skinnedHeroParts?: ElyAnimParts;
   auraRing: THREE.Mesh;
+  martinsRodaGroup?: THREE.Group;
+  martinsGuardMesh?: THREE.Group;
   primaryMat: THREE.MeshStandardMaterial;
+}
+
+export interface SlimeSoftBodyUniformBundle {
+  uSlimeNodes: { value: THREE.Vector4[] };
+  uSlimeBody: { value: THREE.Vector4 };
+  uSlimeWave: { value: THREE.Vector4 };
+  uSlimeFlow: { value: THREE.Vector4 };
 }
 
 export interface SlimeAnimParts {
   domeGroup: THREE.Group;
-  puddleRing: THREE.Mesh;
-  sproutGroup: THREE.Group;
-  bubbles: THREE.Object3D[];
+  softBodyUniforms: SlimeSoftBodyUniformBundle;
+  puddleRing?: THREE.Mesh;
+  sproutGroup?: THREE.Group;
+  bubbles?: THREE.Object3D[];
+}
+
+function createSlimeSoftBodyUniformBundle(): SlimeSoftBodyUniformBundle {
+  const nodes: THREE.Vector4[] = [];
+  for (let i = 0; i < SLIME_NODE_COUNT; i++) {
+    nodes.push(new THREE.Vector4(0, 0, 0, 0));
+  }
+  return {
+    uSlimeNodes: { value: nodes },
+    uSlimeBody: { value: new THREE.Vector4(1, 1, 0, 0) },
+    uSlimeWave: { value: new THREE.Vector4(0, 0.4, 0.01, 1) },
+    uSlimeFlow: { value: new THREE.Vector4(0.024, 0, 0, 0) },
+  };
+}
+
+export function applySlimeSoftBodyPose(
+  parts: SlimeAnimParts | undefined,
+  frame: SlimeSoftBodyResolvedFrame,
+): void {
+  if (!parts) return;
+  const u = parts.softBodyUniforms;
+  const nodeVecs = u.uSlimeNodes.value;
+  const count = Math.min(nodeVecs.length, frame.nodes.length);
+  for (let i = 0; i < count; i++) {
+    const [dx, dy, dz, swell] = frame.nodes[i];
+    nodeVecs[i].set(dx, dy, dz, swell);
+  }
+  u.uSlimeBody.value.set(
+    frame.squashY,
+    frame.squashXZ,
+    frame.shearX,
+    frame.shearZ,
+  );
+  u.uSlimeWave.value.set(
+    frame.elapsed,
+    frame.waveIntensity,
+    frame.rippleAmp,
+    frame.surfaceTension,
+  );
+  u.uSlimeFlow.value.set(
+    frame.dripAmount,
+    frame.travelAngle,
+    frame.deathMelt,
+    frame.baseSpread,
+  );
+}
+
+const SLIME_REST_POS_GLSL = SLIME_NODE_SPECS.map((s, idx) => {
+  const sigma2 = idx === 0 ? 0.088 : s.region === 'lobes' ? 0.05 : 0.056;
+  return `vec4(${s.restX.toFixed(4)}, ${s.restY.toFixed(4)}, ${s.restZ.toFixed(4)}, ${sigma2.toFixed(4)})`;
+}).join(',\n  ');
+
+function installSlimeSoftBodyShader(
+  mat: THREE.MeshStandardMaterial,
+  uniforms: SlimeSoftBodyUniformBundle,
+): void {
+  mat.customProgramCacheKey = () => 'slime-softbody-v1';
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uSlimeNodes = uniforms.uSlimeNodes;
+    shader.uniforms.uSlimeBody = uniforms.uSlimeBody;
+    shader.uniforms.uSlimeWave = uniforms.uSlimeWave;
+    shader.uniforms.uSlimeFlow = uniforms.uSlimeFlow;
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+uniform vec4 uSlimeNodes[${SLIME_NODE_COUNT}];
+uniform vec4 uSlimeBody;
+uniform vec4 uSlimeWave;
+uniform vec4 uSlimeFlow;
+
+const vec4 SLIME_NODE_REST[${SLIME_NODE_COUNT}] = vec4[${SLIME_NODE_COUNT}](
+  ${SLIME_REST_POS_GLSL}
+);
+
+vec3 deformSlimeSoftBodyVertex(vec3 p, vec3 nrm) {
+  float h = clamp(p.y / 0.505, 0.0, 1.0);
+  float baseWeight = 1.0 - smoothstep(0.0, 0.16, h);
+  float topWeight = smoothstep(0.06, 0.72, h);
+
+  float tensionNorm = clamp((uSlimeWave.w - 0.3) / 1.5, 0.0, 1.0);
+  float sigmaScale = mix(0.84, 1.36, tensionNorm);
+
+  vec3 nodeDisp = vec3(0.0);
+  float nodeSwell = 0.0;
+  float wSum = 0.0;
+
+  for (int i = 0; i < ${SLIME_NODE_COUNT}; i++) {
+    vec4 spec = SLIME_NODE_REST[i];
+    vec3 delta = p - spec.xyz;
+    float d2 = dot(delta, delta);
+    float w = exp(-d2 / (spec.w * sigmaScale));
+    nodeDisp += uSlimeNodes[i].xyz * w;
+    nodeSwell += uSlimeNodes[i].w * w;
+    wSum += w;
+  }
+
+  float invW = 1.0 / max(0.0001, wSum);
+  float blendWeight = clamp(wSum * 1.15, 0.0, 1.0);
+  nodeDisp *= invW * blendWeight;
+  nodeSwell *= invW * blendWeight;
+
+  float rLen = length(p.xz);
+  vec2 rDir = rLen > 0.001 ? p.xz / rLen : vec2(0.0);
+
+  vec3 outPos = p;
+  float squashY = uSlimeBody.x;
+  float squashXZ = uSlimeBody.y;
+  float shearX = uSlimeBody.z;
+  float shearZ = uSlimeBody.w;
+  float deathMelt = uSlimeFlow.z;
+  float baseSpread = uSlimeFlow.w;
+
+  float xzScale = mix(squashXZ, max(squashXZ, 1.0 + baseSpread), baseWeight * 0.85)
+    + deathMelt * 0.55 * (1.0 - 0.35 * h);
+  outPos.xz *= xzScale;
+  outPos.y *= squashY;
+
+  outPos.xz += rDir * (nodeSwell * 0.45 * (1.0 - baseWeight * 0.35));
+  outPos += nrm * (nodeSwell * 0.28);
+
+  outPos.x += nodeDisp.x;
+  outPos.z += nodeDisp.z;
+  outPos.y += nodeDisp.y * (1.0 - deathMelt * 0.75);
+
+  float shearCurve = pow(h, 1.15) * (1.0 - deathMelt * 0.8);
+  outPos.x += shearX * shearCurve * 0.55;
+  outPos.z += shearZ * shearCurve * 0.55;
+
+  float t = uSlimeWave.x;
+  float waveInt = uSlimeWave.y;
+  float rippleAmp = uSlimeWave.z;
+  float dripAmt = uSlimeFlow.x;
+  float travelAng = uSlimeFlow.y;
+
+  float dirProj = p.x * sin(travelAng) + p.z * cos(travelAng);
+  float w1 = sin(p.y * 13.0 - t * 4.4 + dirProj * 5.0);
+  float w2 = cos(p.x * 11.0 + p.z * 9.5 + t * 3.1 - p.y * 6.0);
+  float w3 = sin(p.x * 9.0 - t * 2.3) * cos(p.z * 9.0 + t * 1.9);
+  float waveSum = (w1 * 0.5 + w2 * 0.3 + w3 * 0.2) * rippleAmp * (0.28 + 0.72 * topWeight);
+  outPos += nrm * waveSum;
+  outPos.xz += rDir * (sin(p.y * 11.0 - t * 3.9) * rippleAmp * 0.45 * (0.3 + 0.7 * h));
+
+  float overhang = smoothstep(-0.05, -0.55, nrm.y) * smoothstep(0.05, 0.22, p.y);
+  float dripCycle = 0.5 + 0.5 * sin(t * 1.45 + p.x * 6.5 - p.z * 5.5);
+  outPos.y -= overhang * dripAmt * (0.55 + 0.65 * dripCycle) * (1.0 - deathMelt);
+  outPos.xz += rDir * (overhang * dripAmt * 0.35 * dripCycle * waveInt);
+
+  if (outPos.y < 0.002) {
+    float pen = 0.002 - outPos.y;
+    outPos.y = 0.002;
+    outPos.xz += rDir * min(0.08, pen * 0.65);
+  }
+  return outPos;
+}
+`,
+      )
+      .replace(
+        '#include <beginnormal_vertex>',
+        `#include <beginnormal_vertex>
+vec3 _slimeBasePos = deformSlimeSoftBodyVertex(position, objectNormal);
+{
+  vec3 _slimeUp = abs(objectNormal.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+  vec3 _slimeT1 = normalize(cross(_slimeUp, objectNormal));
+  vec3 _slimeT2 = cross(objectNormal, _slimeT1);
+  float _slimeEps = 0.015;
+  vec3 _slimeP1 = deformSlimeSoftBodyVertex(position + _slimeT1 * _slimeEps, objectNormal);
+  vec3 _slimeP2 = deformSlimeSoftBodyVertex(position + _slimeT2 * _slimeEps, objectNormal);
+  vec3 _slimeRecalcN = cross(_slimeP1 - _slimeBasePos, _slimeP2 - _slimeBasePos);
+  if (length(_slimeRecalcN) > 1e-6) {
+    objectNormal = normalize(mix(objectNormal, normalize(_slimeRecalcN), 0.78));
+  }
+}
+`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+transformed = _slimeBasePos;
+`,
+      );
+  };
 }
 
 export interface GolemAnimParts {
@@ -5200,6 +6830,13 @@ export function createCharacterMesh(
         });
     }
 
+    const martinsRodaGroup = createMartinsRodaCircleMesh(3.8);
+    martinsRodaGroup.visible = false;
+    group.add(martinsRodaGroup);
+    const martinsGuardMesh = createMartinsGuardShieldMesh();
+    martinsGuardMesh.visible = false;
+    group.add(martinsGuardMesh);
+
     const rigOut: CharacterRig = {
       group,
       bodyGroup,
@@ -5212,6 +6849,8 @@ export function createCharacterMesh(
       elyParts,
       francisParts,
       auraRing,
+      martinsRodaGroup,
+      martinsGuardMesh,
       get primaryMat() {
         return rigPrimaryMatRef.current;
       },
@@ -5599,6 +7238,166 @@ export function createCharacterMesh(
         parts.grimoirePageMat = grim.pageMat;
         parts.grimoireFlipPages = grim.flipPages;
         parts.grimoireInkOrb = grim.inkOrb;
+      }
+
+      if (character === 'taiga') {
+        parts.taigaHumanRoot = cloned;
+        if (parts.rightHand) {
+          const boneScaleVec = new THREE.Vector3(1, 1, 1);
+          parts.rightHand.bone.getWorldScale(boneScaleVec);
+          const invWs = 1 / Math.max(0.001, boneScaleVec.x);
+          const { scythe, bladeMats } = createTaigaDoubleScytheMesh();
+          for (const bm of bladeMats) {
+            bm.userData.__taigaBladeMat = true;
+          }
+          scythe.scale.setScalar(invWs);
+          scythe.position.set(0.025 * invWs, 0.036 * invWs, 0);
+          scythe.rotation.set(0, 0, -Math.PI / 2);
+          scythe.traverse((obj) => {
+            if ((obj as THREE.Mesh).isMesh) {
+              const sm = obj as THREE.Mesh;
+              sm.castShadow = true;
+              sm.receiveShadow = true;
+              const mats = Array.isArray(sm.material) ? sm.material : [sm.material];
+              for (const mat of mats) {
+                if (
+                  mat instanceof THREE.MeshStandardMaterial &&
+                  !mat.userData.__taigaBladeMat
+                ) {
+                  parts.materials.push(mat);
+                }
+                if (deathPrepared && mat) {
+                  if (mat.userData.__deathBaseOpacity === undefined) {
+                    mat.userData.__deathBaseOpacity = mat.opacity;
+                  }
+                  mat.transparent = true;
+                }
+              }
+            }
+          });
+          parts.rightHand.bone.add(scythe);
+          parts.taigaScytheGroup = scythe;
+          parts.taigaScytheBladeMats = bladeMats;
+        }
+
+        const guardMat = new THREE.MeshBasicMaterial({
+          color: 0xfde047,
+          transparent: true,
+          opacity: 0.3,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+          wireframe: false,
+        });
+        const guardDome = new THREE.Mesh(
+          new THREE.SphereGeometry(1.12, 18, 14),
+          guardMat,
+        );
+        guardDome.position.y = 1.02;
+        guardDome.visible = false;
+        if (deathPrepared) {
+          guardMat.userData.__deathBaseOpacity = guardMat.opacity;
+        }
+        modelRoot.add(guardDome);
+        parts.taigaGuardDome = guardDome;
+
+        const attachTigreTemplate = (tigreTpl: CachedHeroGlbTemplate) => {
+          if (parts.taigaTiger) return;
+          const tigerRoot = new THREE.Group();
+          tigerRoot.name = 'TaigaTigerForm';
+          tigerRoot.visible = false;
+
+          const tigreModel = SkeletonUtils.clone(tigreTpl.scene) as THREE.Group;
+          tigreModel.scale.setScalar(tigreTpl.scale);
+          tigreModel.position.set(tigreTpl.offsetX, tigreTpl.offsetY, tigreTpl.offsetZ);
+          tigreModel.updateMatrixWorld(true);
+
+          tigreModel.traverse((obj) => {
+            if ((obj as THREE.Mesh).isMesh) {
+              const tm = obj as THREE.Mesh;
+              tm.castShadow = true;
+              tm.receiveShadow = true;
+              tm.frustumCulled = false;
+              const srcMats = Array.isArray(tm.material) ? tm.material : [tm.material];
+              const clonedMats = srcMats.map((mat) => {
+                const c = mat.clone();
+                if (c instanceof THREE.MeshStandardMaterial) {
+                  parts.materials.push(c);
+                }
+                if (deathPrepared && c) {
+                  if (c.userData.__deathBaseOpacity === undefined) {
+                    c.userData.__deathBaseOpacity = c.opacity;
+                  }
+                  c.transparent = true;
+                }
+                return c;
+              });
+              tm.material = Array.isArray(tm.material) ? clonedMats : clonedMats[0];
+            }
+          });
+
+          const tigerAuraRing = new THREE.Mesh(
+            new THREE.RingGeometry(0.75, 0.96, 32),
+            new THREE.MeshBasicMaterial({
+              color: 0xf59e0b,
+              transparent: true,
+              opacity: 0.46,
+              side: THREE.DoubleSide,
+              depthWrite: false,
+            }),
+          );
+          tigerAuraRing.rotation.x = -Math.PI / 2;
+          tigerAuraRing.position.y = 0.04;
+
+          tigerRoot.add(tigreModel, tigerAuraRing);
+          modelRoot.add(tigerRoot);
+
+          const s = tigreTpl.scale;
+          parts.taigaTiger = {
+            root: tigerRoot,
+            model: tigreModel,
+            pelvis: tigreModel.getObjectByName('TigrePelvis') as THREE.Bone | undefined,
+            spine: tigreModel.getObjectByName('TigreSpine') as THREE.Bone | undefined,
+            chest: tigreModel.getObjectByName('TigreChest') as THREE.Bone | undefined,
+            neck: tigreModel.getObjectByName('TigreNeck') as THREE.Bone | undefined,
+            head: tigreModel.getObjectByName('TigreHead') as THREE.Bone | undefined,
+            earL: tigreModel.getObjectByName('TigreEarL') as THREE.Bone | undefined,
+            earR: tigreModel.getObjectByName('TigreEarR') as THREE.Bone | undefined,
+            tailBase: tigreModel.getObjectByName('TigreTailBase') as THREE.Bone | undefined,
+            tailMid: tigreModel.getObjectByName('TigreTailMid') as THREE.Bone | undefined,
+            tailTip: tigreModel.getObjectByName('TigreTailTip') as THREE.Bone | undefined,
+            shoulderL: tigreModel.getObjectByName('TigreShoulderL') as THREE.Bone | undefined,
+            forearmL: tigreModel.getObjectByName('TigreForearmL') as THREE.Bone | undefined,
+            pawFL: tigreModel.getObjectByName('TigrePawFL') as THREE.Bone | undefined,
+            shoulderR: tigreModel.getObjectByName('TigreShoulderR') as THREE.Bone | undefined,
+            forearmR: tigreModel.getObjectByName('TigreForearmR') as THREE.Bone | undefined,
+            pawFR: tigreModel.getObjectByName('TigrePawFR') as THREE.Bone | undefined,
+            hipL: tigreModel.getObjectByName('TigreHipL') as THREE.Bone | undefined,
+            kneeL: tigreModel.getObjectByName('TigreKneeL') as THREE.Bone | undefined,
+            pawBL: tigreModel.getObjectByName('TigrePawBL') as THREE.Bone | undefined,
+            hipR: tigreModel.getObjectByName('TigreHipR') as THREE.Bone | undefined,
+            kneeR: tigreModel.getObjectByName('TigreKneeR') as THREE.Bone | undefined,
+            pawBR: tigreModel.getObjectByName('TigrePawBR') as THREE.Bone | undefined,
+            soleHeights: {
+              fl: 0.043 * s,
+              fr: 0.043 * s,
+              bl: 0.038 * s,
+              br: 0.038 * s,
+            },
+            auraRing: tigerAuraRing,
+          };
+        };
+
+        if (tigreTemplateReady) {
+          attachTigreTemplate(tigreTemplateReady);
+        } else {
+          void preloadTigreModel()
+            .then((tpl) => {
+              attachTigreTemplate(tpl);
+            })
+            .catch((err) => {
+              console.error('Erro ao carregar tigre.glb:', err);
+            });
+        }
       }
 
       parts.loaded = true;
@@ -6484,130 +8283,60 @@ export function createEnemyMesh(
   let monarchParts: MonarchAnimParts | undefined;
 
   if (kind === 'SlimeMusgo') {
-    const outerMat = new THREE.MeshStandardMaterial({
-      color: 0x10b981,
-      roughness: 0.14,
-      metalness: 0.05,
-      transparent: true,
-      opacity: 0.84,
-    });
-    const puddleMat = new THREE.MeshStandardMaterial({
-      color: 0x059669,
-      roughness: 0.22,
-      metalness: 0.04,
-      transparent: true,
-      opacity: 0.72,
-    });
-    const coreMat = new THREE.MeshStandardMaterial({
-      color: 0xa7f3d0,
-      emissive: 0x10b981,
-      emissiveIntensity: 1.45,
-      roughness: 0.28,
-    });
-    const mossMat = new THREE.MeshStandardMaterial({
-      color: 0x4d7c0f,
-      roughness: 0.92,
-      metalness: 0.02,
-    });
-    const leafMat = new THREE.MeshStandardMaterial({
-      color: 0x84cc16,
-      roughness: 0.65,
-      metalness: 0.04,
-      side: THREE.DoubleSide,
-    });
-    const eyeMat = new THREE.MeshStandardMaterial({
-      color: 0x090d16,
-      roughness: 0.12,
-      metalness: 0.2,
-    });
-    const glintMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
-    flashMaterials.push(outerMat, puddleMat, mossMat);
-
     const domeGroup = new THREE.Group();
+    domeGroup.name = 'SlimeGlbRoot';
+    bodyGroup.add(domeGroup);
+    const softBodyUniforms = createSlimeSoftBodyUniformBundle();
 
-    // Base gelatinosa aderente ao chão (LatheGeometry orgânica)
-    const slimePoints = [
-      new THREE.Vector2(0.0, 0.0),
-      new THREE.Vector2(0.76, 0.0),
-      new THREE.Vector2(0.72, 0.12),
-      new THREE.Vector2(0.66, 0.34),
-      new THREE.Vector2(0.55, 0.58),
-      new THREE.Vector2(0.36, 0.78),
-      new THREE.Vector2(0.14, 0.88),
-      new THREE.Vector2(0.0, 0.9),
-    ];
-    const dome = new THREE.Mesh(
-      new THREE.LatheGeometry(slimePoints, 24),
-      outerMat,
-    );
-    dome.scale.set(1.04, 1.0, 0.98);
-    dome.castShadow = true;
+    const attachSlimeTemplate = (tpl: CachedHeroGlbTemplate) => {
+      if (group.userData.__disposed || domeGroup.children.length > 0) return;
+      const deathPrepared = Boolean(group.userData.__deathOpacityPrepared);
+      const slimeModel = tpl.scene.clone(true);
+      slimeModel.scale.setScalar(tpl.scale);
+      slimeModel.position.set(tpl.offsetX, tpl.offsetY, tpl.offsetZ);
+      slimeModel.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const m = obj as THREE.Mesh;
+          m.castShadow = true;
+          m.receiveShadow = true;
+          m.frustumCulled = false;
+          if (m.geometry) {
+            m.geometry.userData.__sharedGlbAsset = true;
+          }
+          const srcMats = Array.isArray(m.material) ? m.material : [m.material];
+          const clonedMats = srcMats.map((mat) => {
+            const c = mat.clone();
+            if (c instanceof THREE.MeshStandardMaterial) {
+              installSlimeSoftBodyShader(c, softBodyUniforms);
+              flashMaterials.push(c);
+            }
+            if (deathPrepared && c) {
+              if (c.userData.__deathBaseOpacity === undefined) {
+                c.userData.__deathBaseOpacity = c.opacity;
+              }
+              c.transparent = true;
+            }
+            return c;
+          });
+          m.material = Array.isArray(m.material) ? clonedMats : clonedMats[0];
+        }
+      });
+      domeGroup.add(slimeModel);
+    };
 
-    const skirtRing = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.66, 0.84, 0.09, 20),
-      puddleMat,
-    );
-    skirtRing.position.y = 0.045;
+    if (slimeTemplateReady) {
+      attachSlimeTemplate(slimeTemplateReady);
+    } else {
+      void preloadSlimeModel()
+        .then(attachSlimeTemplate)
+        .catch((err) => {
+          console.error('Erro ao carregar Slime.glb:', err);
+        });
+    }
 
-    // Núcleo de seiva e bolhas internas suspensas
-    const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.24, 0), coreMat);
-    core.position.set(0, 0.4, -0.04);
-    const bubble1 = new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 10), coreMat);
-    bubble1.position.set(-0.24, 0.52, 0.12);
-    const bubble2 = new THREE.Mesh(new THREE.SphereGeometry(0.065, 10, 10), coreMat);
-    bubble2.position.set(0.22, 0.32, -0.18);
-
-    // Olhos expressivos com reflexo
-    [-0.2, 0.2].forEach((ex) => {
-      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.09, 12, 12), eyeMat);
-      eye.scale.set(0.95, 1.18, 0.75);
-      eye.position.set(ex, 0.44, 0.56);
-      const glint = new THREE.Mesh(new THREE.SphereGeometry(0.028, 8, 8), glintMat);
-      glint.position.set(ex + 0.028, 0.48, 0.625);
-      domeGroup.add(eye, glint);
-    });
-
-    // Placa de musgo dorsal + broto articulado na base (pivô em y = 0.84)
-    const mossCap = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.24, 0.34, 0.1, 10),
-      mossMat,
-    );
-    mossCap.position.set(-0.04, 0.84, -0.05);
-
-    const sproutGroup = new THREE.Group();
-    sproutGroup.position.set(0, 0.84, 0);
-
-    const stem = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.032, 0.052, 0.32, 8),
-      mossMat,
-    );
-    stem.position.set(0, 0.14, 0);
-    stem.rotation.z = -0.12;
-
-    const leafShape = new THREE.Shape();
-    leafShape.moveTo(0, 0);
-    leafShape.quadraticCurveTo(0.14, 0.12, 0.28, 0.02);
-    leafShape.quadraticCurveTo(0.14, -0.08, 0, 0);
-    const leafGeo = new THREE.ExtrudeGeometry(leafShape, {
-      depth: 0.02,
-      bevelEnabled: false,
-    });
-    const leafL = new THREE.Mesh(leafGeo, leafMat);
-    leafL.position.set(0.02, 0.26, 0);
-    leafL.rotation.set(0.35, 0.25, 2.55);
-    const leafR = new THREE.Mesh(leafGeo, leafMat);
-    leafR.position.set(0.02, 0.28, 0);
-    leafR.rotation.set(-0.3, -0.25, 0.42);
-    sproutGroup.add(stem, leafL, leafR);
-
-    domeGroup.add(dome, core, bubble1, bubble2, mossCap, sproutGroup);
-    bodyGroup.add(skirtRing, domeGroup);
-    orbitGroup = core;
     slimeParts = {
       domeGroup,
-      puddleRing: skirtRing,
-      sproutGroup,
-      bubbles: [bubble1, bubble2],
+      softBodyUniforms,
     };
   } else if (kind === 'GolemBroto') {
     const stoneMat = new THREE.MeshStandardMaterial({
@@ -10219,6 +11948,421 @@ export function createFrancisSkillVfx(
   return group;
 }
 
+export function createMartinsRodaCircleMesh(radius = 3.8): THREE.Group {
+  const group = new THREE.Group();
+  const outerRing = new THREE.Mesh(
+    new THREE.RingGeometry(radius * 0.9, radius, 40),
+    new THREE.MeshBasicMaterial({
+      color: 0xf59e0b,
+      transparent: true,
+      opacity: 0.88,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
+  outerRing.rotation.x = -Math.PI / 2;
+  outerRing.position.y = 0.08;
+
+  const ivoryRing = new THREE.Mesh(
+    new THREE.RingGeometry(radius * 0.72, radius * 0.79, 32),
+    new THREE.MeshBasicMaterial({
+      color: 0xfef3c7,
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
+  ivoryRing.rotation.x = -Math.PI / 2;
+  ivoryRing.position.y = 0.09;
+
+  // Geometria afro-brasileira: octógono e estrela de losangos dourados/esmeralda
+  const geoStarA = new THREE.Mesh(
+    new THREE.RingGeometry(radius * 0.44, radius * 0.56, 4),
+    new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
+  geoStarA.rotation.x = -Math.PI / 2;
+  geoStarA.position.y = 0.1;
+
+  const geoStarB = new THREE.Mesh(
+    new THREE.RingGeometry(radius * 0.44, radius * 0.56, 4),
+    new THREE.MeshBasicMaterial({
+      color: 0x10b981,
+      transparent: true,
+      opacity: 0.68,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
+  geoStarB.rotation.x = -Math.PI / 2;
+  geoStarB.rotation.z = Math.PI / 4;
+  geoStarB.position.y = 0.1;
+
+  const groundGlow = new THREE.Mesh(
+    new THREE.CircleGeometry(radius * 0.9, 32),
+    new THREE.MeshBasicMaterial({
+      color: 0x78350f,
+      transparent: true,
+      opacity: 0.24,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
+  groundGlow.rotation.x = -Math.PI / 2;
+  groundGlow.position.y = 0.05;
+
+  group.add(outerRing, ivoryRing, geoStarA, geoStarB, groundGlow);
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    const diamond = new THREE.Mesh(
+      new THREE.RingGeometry(radius * 0.05, radius * 0.11, 4),
+      new THREE.MeshBasicMaterial({
+        color: i % 2 === 0 ? 0xfef08a : 0xf97316,
+        transparent: true,
+        opacity: 0.85,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    diamond.rotation.x = -Math.PI / 2;
+    diamond.rotation.z = a;
+    diamond.position.set(Math.cos(a) * radius * 0.84, 0.11, Math.sin(a) * radius * 0.84);
+    group.add(diamond);
+  }
+  return group;
+}
+
+export function createMartinsGuardShieldMesh(): THREE.Group {
+  const group = new THREE.Group();
+  const arc = new THREE.Mesh(
+    new THREE.CylinderGeometry(
+      1.05,
+      1.05,
+      1.35,
+      20,
+      1,
+      true,
+      -Math.PI * 0.36,
+      Math.PI * 0.72,
+    ),
+    new THREE.MeshBasicMaterial({
+      color: 0xf59e0b,
+      transparent: true,
+      opacity: 0.34,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
+  arc.position.y = 1.08;
+
+  const rimTop = new THREE.Mesh(
+    new THREE.TorusGeometry(1.06, 0.032, 8, 22, Math.PI * 0.72),
+    new THREE.MeshBasicMaterial({
+      color: 0xfef08a,
+      transparent: true,
+      opacity: 0.88,
+      depthWrite: false,
+    }),
+  );
+  rimTop.rotation.x = Math.PI / 2;
+  rimTop.rotation.z = Math.PI * 0.5 - Math.PI * 0.36;
+  rimTop.position.y = 1.65;
+
+  const rimMid = new THREE.Mesh(
+    new THREE.TorusGeometry(1.08, 0.04, 8, 22, Math.PI * 0.72),
+    new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+    }),
+  );
+  rimMid.rotation.x = Math.PI / 2;
+  rimMid.rotation.z = Math.PI * 0.5 - Math.PI * 0.36;
+  rimMid.position.y = 1.08;
+
+  group.add(arc, rimTop, rimMid);
+  return group;
+}
+
+export function createMartinsSkillVfx(
+  kind:
+    | 'capoeiraPunch'
+    | 'capoeiraElbow'
+    | 'capoeiraKick'
+    | 'empoweredHit'
+    | 'guardBlock'
+    | 'guardCounter'
+    | 'worldStepFlash'
+    | 'worldStepWave'
+    | 'rodaStep'
+    | 'rodaFinal',
+  radius = 3.2,
+): THREE.Group {
+  const group = new THREE.Group();
+  if (kind === 'capoeiraPunch' || kind === 'rodaStep') {
+    const slash = new THREE.Mesh(
+      new THREE.RingGeometry(0.45, Math.max(1.2, radius * 0.8), 18, 1, -Math.PI * 0.28, Math.PI * 0.56),
+      new THREE.MeshBasicMaterial({
+        color: kind === 'rodaStep' ? 0xfbbf24 : 0xfef08a,
+        transparent: true,
+        opacity: 0.9,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    slash.rotation.x = -Math.PI / 2;
+    slash.rotation.z = -Math.PI / 2;
+    slash.position.set(0, 1.05, 0.55);
+    const core = new THREE.Mesh(
+      new THREE.SphereGeometry(0.28, 10, 10),
+      new THREE.MeshBasicMaterial({
+        color: 0xf59e0b,
+        transparent: true,
+        opacity: 0.85,
+        depthWrite: false,
+      }),
+    );
+    core.position.set(0, 1.05, 0.95);
+    group.add(slash, core);
+    return group;
+  }
+
+  if (kind === 'capoeiraElbow') {
+    const spinArc = new THREE.Mesh(
+      new THREE.RingGeometry(0.6, Math.max(1.45, radius * 0.82), 24, 1, 0, Math.PI * 1.45),
+      new THREE.MeshBasicMaterial({
+        color: 0xf59e0b,
+        transparent: true,
+        opacity: 0.92,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    spinArc.rotation.x = -Math.PI / 2;
+    spinArc.position.y = 1.1;
+    const inner = new THREE.Mesh(
+      new THREE.RingGeometry(0.42, 0.95, 20),
+      new THREE.MeshBasicMaterial({
+        color: 0xfef3c7,
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    inner.rotation.x = -Math.PI / 2;
+    inner.position.y = 0.2;
+    group.add(spinArc, inner);
+    return group;
+  }
+
+  if (kind === 'capoeiraKick') {
+    const sweep = new THREE.Mesh(
+      new THREE.RingGeometry(radius * 0.45, radius, 26),
+      new THREE.MeshBasicMaterial({
+        color: 0xfbbf24,
+        transparent: true,
+        opacity: 0.9,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    sweep.rotation.x = -Math.PI / 2;
+    sweep.position.y = 0.85;
+    const groundWave = new THREE.Mesh(
+      new THREE.RingGeometry(radius * 0.25, radius * 0.88, 26),
+      new THREE.MeshBasicMaterial({
+        color: 0x10b981,
+        transparent: true,
+        opacity: 0.65,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    groundWave.rotation.x = -Math.PI / 2;
+    groundWave.position.y = 0.14;
+    group.add(sweep, groundWave);
+    return group;
+  }
+
+  if (kind === 'empoweredHit') {
+    const burstRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.55, 1.95, 24),
+      new THREE.MeshBasicMaterial({
+        color: 0xfbbf24,
+        transparent: true,
+        opacity: 0.94,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    burstRing.rotation.x = -Math.PI / 2;
+    burstRing.position.set(0, 1.0, 0.65);
+    const solarCore = new THREE.Mesh(
+      new THREE.SphereGeometry(0.52, 12, 12),
+      new THREE.MeshBasicMaterial({
+        color: 0xfef08a,
+        transparent: true,
+        opacity: 0.88,
+        depthWrite: false,
+      }),
+    );
+    solarCore.position.set(0, 1.05, 0.8);
+    group.add(burstRing, solarCore);
+    return group;
+  }
+
+  if (kind === 'guardBlock') {
+    const flash = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.12, 1.12, 1.35, 18, 1, true, -Math.PI * 0.42, Math.PI * 0.84),
+      new THREE.MeshBasicMaterial({
+        color: 0xfef08a,
+        transparent: true,
+        opacity: 0.86,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    flash.position.y = 1.08;
+    const shock = new THREE.Mesh(
+      new THREE.RingGeometry(0.65, 1.55, 20),
+      new THREE.MeshBasicMaterial({
+        color: 0xf59e0b,
+        transparent: true,
+        opacity: 0.85,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    shock.rotation.x = -Math.PI / 2;
+    shock.position.set(0, 0.25, 0.85);
+    group.add(flash, shock);
+    return group;
+  }
+
+  if (kind === 'guardCounter') {
+    const cone = new THREE.Mesh(
+      new THREE.RingGeometry(0.5, radius * 0.96, 24, 1, -Math.PI * 0.32, Math.PI * 0.64),
+      new THREE.MeshBasicMaterial({
+        color: 0xf97316,
+        transparent: true,
+        opacity: 0.92,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    cone.rotation.x = -Math.PI / 2;
+    cone.rotation.z = -Math.PI / 2;
+    cone.position.y = 0.88;
+    const core = new THREE.Mesh(
+      new THREE.RingGeometry(0.3, radius * 0.72, 22),
+      new THREE.MeshBasicMaterial({
+        color: 0xfef08a,
+        transparent: true,
+        opacity: 0.85,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    core.rotation.x = -Math.PI / 2;
+    core.position.set(0, 0.16, 0.9);
+    group.add(cone, core);
+    return group;
+  }
+
+  if (kind === 'worldStepFlash') {
+    const pillar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.45, 0.85, 2.8, 16, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.85,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    pillar.position.y = 1.4;
+    const goldHalo = new THREE.Mesh(
+      new THREE.RingGeometry(0.55, 1.45, 24),
+      new THREE.MeshBasicMaterial({
+        color: 0xfbbf24,
+        transparent: true,
+        opacity: 0.92,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    goldHalo.rotation.x = -Math.PI / 2;
+    goldHalo.position.y = 0.15;
+    group.add(pillar, goldHalo);
+    return group;
+  }
+
+  if (kind === 'worldStepWave') {
+    const outer = new THREE.Mesh(
+      new THREE.RingGeometry(radius * 0.62, radius, 32),
+      new THREE.MeshBasicMaterial({
+        color: 0xfef3c7,
+        transparent: true,
+        opacity: 0.92,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    outer.rotation.x = -Math.PI / 2;
+    outer.position.y = 0.14;
+    const inner = new THREE.Mesh(
+      new THREE.RingGeometry(radius * 0.35, radius * 0.66, 28),
+      new THREE.MeshBasicMaterial({
+        color: 0xf59e0b,
+        transparent: true,
+        opacity: 0.85,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    inner.rotation.x = -Math.PI / 2;
+    inner.position.y = 0.18;
+    group.add(outer, inner);
+    return group;
+  }
+
+  // rodaFinal
+  const outer = new THREE.Mesh(
+    new THREE.RingGeometry(radius * 0.52, radius, 36),
+    new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.94,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
+  outer.rotation.x = -Math.PI / 2;
+  outer.position.y = 0.16;
+  const star = new THREE.Mesh(
+    new THREE.RingGeometry(radius * 0.25, radius * 0.68, 4),
+    new THREE.MeshBasicMaterial({
+      color: 0xfef08a,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
+  star.rotation.x = -Math.PI / 2;
+  star.position.y = 0.2;
+  group.add(outer, star);
+  return group;
+}
+
 export function createMeleeEffectMesh(
   kind:
     | 'punch'
@@ -12117,6 +14261,346 @@ export function createEnemyTelegraphMesh(
 
   return group;
 }
+
+export function createTaigaSkillVfx(
+  kind:
+    | 'slash1'
+    | 'slash2'
+    | 'guardianCast'
+    | 'guardianBlast'
+    | 'flameDash'
+    | 'celestialJudgement'
+    | 'transformed'
+    | 'tigerClaw1'
+    | 'tigerClaw2'
+    | 'roarWindup'
+    | 'roarBlast'
+    | 'hunterLeapStart'
+    | 'hunterLeapImpact'
+    | 'leapReset'
+    | 'predatorImpact'
+    | 'predatorClaw'
+    | 'predatorBite'
+    | 'huntMarkProc',
+  radius = 3.2,
+): THREE.Group {
+  const group = new THREE.Group();
+  const r = Math.max(0.9, radius);
+
+  if (kind === 'slash1' || kind === 'slash2') {
+    const rev = kind === 'slash2';
+    const outer = new THREE.Mesh(
+      new THREE.RingGeometry(r * 0.44, r, 32),
+      new THREE.MeshBasicMaterial({
+        color: rev ? 0xf97316 : 0xfbbf24,
+        transparent: true,
+        opacity: 0.92,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    outer.rotation.x = -Math.PI / 2;
+    outer.position.y = 0.88;
+    const inner = new THREE.Mesh(
+      new THREE.RingGeometry(r * 0.18, r * 0.56, 26),
+      new THREE.MeshBasicMaterial({
+        color: rev ? 0xfef08a : 0xfef3c7,
+        transparent: true,
+        opacity: 0.85,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    inner.rotation.x = -Math.PI / 2;
+    inner.position.y = 0.22;
+    group.add(outer, inner);
+    return group;
+  }
+
+  if (kind === 'guardianCast') {
+    const halo = new THREE.Mesh(
+      new THREE.RingGeometry(0.75, 1.45, 24),
+      new THREE.MeshBasicMaterial({
+        color: 0xfde047,
+        transparent: true,
+        opacity: 0.88,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    halo.rotation.x = -Math.PI / 2;
+    halo.position.y = 0.24;
+    const dome = new THREE.Mesh(
+      new THREE.SphereGeometry(1.18, 16, 12),
+      new THREE.MeshBasicMaterial({
+        color: 0xfbbf24,
+        transparent: true,
+        opacity: 0.36,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    dome.position.y = 1.0;
+    group.add(halo, dome);
+    return group;
+  }
+
+  if (kind === 'guardianBlast' || kind === 'celestialJudgement' || kind === 'roarBlast') {
+    const colA =
+      kind === 'roarBlast'
+        ? 0xf59e0b
+        : kind === 'celestialJudgement'
+          ? 0xfef08a
+          : 0xfbbf24;
+    const colB =
+      kind === 'roarBlast'
+        ? 0xef4444
+        : kind === 'celestialJudgement'
+          ? 0xf97316
+          : 0xfef08a;
+    const wave = new THREE.Mesh(
+      new THREE.RingGeometry(r * 0.45, r, 36),
+      new THREE.MeshBasicMaterial({
+        color: colA,
+        transparent: true,
+        opacity: 0.94,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    wave.rotation.x = -Math.PI / 2;
+    wave.position.y = 0.2;
+    const disc = new THREE.Mesh(
+      new THREE.CircleGeometry(r * 0.65, 28),
+      new THREE.MeshBasicMaterial({
+        color: colB,
+        transparent: true,
+        opacity: 0.44,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    disc.rotation.x = -Math.PI / 2;
+    disc.position.y = 0.14;
+    group.add(wave, disc);
+    if (kind === 'celestialJudgement') {
+      const pillar = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.45, 0.95, 3.6, 16, 1, true),
+        new THREE.MeshBasicMaterial({
+          color: 0xfef08a,
+          transparent: true,
+          opacity: 0.65,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        }),
+      );
+      pillar.position.y = 1.8;
+      group.add(pillar);
+    }
+    return group;
+  }
+
+  if (kind === 'transformed') {
+    const pillar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.65, 1.35, 4.2, 20, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: 0xfbbf24,
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    pillar.position.y = 2.0;
+    const burst = new THREE.Mesh(
+      new THREE.RingGeometry(1.1, 3.2, 32),
+      new THREE.MeshBasicMaterial({
+        color: 0xf97316,
+        transparent: true,
+        opacity: 0.95,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    burst.rotation.x = -Math.PI / 2;
+    burst.position.y = 0.22;
+    group.add(pillar, burst);
+    return group;
+  }
+
+  if (kind === 'flameDash' || kind === 'hunterLeapStart') {
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(0.45, 1.55, 24),
+      new THREE.MeshBasicMaterial({
+        color: kind === 'flameDash' ? 0xf97316 : 0xfbbf24,
+        transparent: true,
+        opacity: 0.9,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.18;
+    group.add(ring);
+    return group;
+  }
+
+  if (kind === 'tigerClaw1' || kind === 'tigerClaw2' || kind === 'predatorClaw') {
+    const tilt = kind === 'tigerClaw2' ? -0.42 : 0.42;
+    for (const offset of [-0.18, 0, 0.18]) {
+      const arc = new THREE.Mesh(
+        new THREE.RingGeometry(0.55, Math.max(1.3, r * 0.85), 18, 1, -Math.PI * 0.28, Math.PI * 0.56),
+        new THREE.MeshBasicMaterial({
+          color: kind === 'predatorClaw' ? 0xfef08a : 0xf97316,
+          transparent: true,
+          opacity: 0.94,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        }),
+      );
+      arc.rotation.x = -Math.PI / 2;
+      arc.rotation.y = tilt;
+      arc.rotation.z = -Math.PI / 2;
+      arc.position.set(offset, 0.82 + offset * 0.2, 0.52);
+      group.add(arc);
+    }
+    return group;
+  }
+
+  if (kind === 'roarWindup') {
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(0.55, r * 0.92, 28),
+      new THREE.MeshBasicMaterial({
+        color: 0xfef08a,
+        transparent: true,
+        opacity: 0.68,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.15;
+    group.add(ring);
+    return group;
+  }
+
+  if (kind === 'hunterLeapImpact' || kind === 'predatorImpact' || kind === 'leapReset') {
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(r * 0.35, r, 28),
+      new THREE.MeshBasicMaterial({
+        color: kind === 'leapReset' ? 0x34d399 : 0xfbbf24,
+        transparent: true,
+        opacity: 0.92,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.18;
+    group.add(ring);
+    return group;
+  }
+
+  // predatorBite | huntMarkProc
+  const core = new THREE.Mesh(
+    new THREE.RingGeometry(0.4, 1.55, 22),
+    new THREE.MeshBasicMaterial({
+      color: kind === 'predatorBite' ? 0xef4444 : 0xfbbf24,
+      transparent: true,
+      opacity: 0.94,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
+  core.rotation.x = -Math.PI / 2;
+  core.position.y = 0.85;
+  const flash = new THREE.Mesh(
+    new THREE.SphereGeometry(0.45, 10, 8),
+    new THREE.MeshBasicMaterial({
+      color: 0xfef08a,
+      transparent: true,
+      opacity: 0.82,
+      depthWrite: false,
+    }),
+  );
+  flash.position.y = 0.95;
+  group.add(core, flash);
+  return group;
+}
+
+export function createTaigaFireTrailMesh(radius = 1.65): THREE.Group {
+  const group = new THREE.Group();
+  const r = Math.max(0.8, radius);
+  const pool = new THREE.Mesh(
+    new THREE.CircleGeometry(r, 24),
+    new THREE.MeshBasicMaterial({
+      color: 0xea580c,
+      transparent: true,
+      opacity: 0.44,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
+  pool.rotation.x = -Math.PI / 2;
+  pool.position.y = 0.08;
+
+  const rim = new THREE.Mesh(
+    new THREE.RingGeometry(r * 0.72, r, 24),
+    new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
+  rim.rotation.x = -Math.PI / 2;
+  rim.position.y = 0.11;
+  group.add(pool, rim);
+  return group;
+}
+
+export function createTaigaEnemyStatusGroup(): THREE.Group {
+  const group = new THREE.Group();
+
+  const huntMark = new THREE.Group();
+  huntMark.name = 'huntMark';
+  huntMark.visible = false;
+  const fangMat = new THREE.MeshStandardMaterial({
+    color: 0xfef08a,
+    emissive: 0xef4444,
+    emissiveIntensity: 2.4,
+  });
+  for (const s of [-1, 1]) {
+    const fang = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.34, 4), fangMat);
+    fang.rotation.x = Math.PI;
+    fang.rotation.z = s * 0.18;
+    fang.position.set(s * 0.11, 0, 0);
+    huntMark.add(fang);
+  }
+  const crest = new THREE.Mesh(new THREE.OctahedronGeometry(0.11, 0), fangMat);
+  crest.position.set(0, 0.22, 0);
+  huntMark.add(crest);
+
+  const stunRing = new THREE.Group();
+  stunRing.name = 'stunRing';
+  stunRing.visible = false;
+  const starMat = new THREE.MeshStandardMaterial({
+    color: 0xfef08a,
+    emissive: 0xfbbf24,
+    emissiveIntensity: 2.3,
+  });
+  for (let i = 0; i < 3; i++) {
+    const ang = (i * Math.PI * 2) / 3;
+    const star = new THREE.Mesh(new THREE.OctahedronGeometry(0.1, 0), starMat);
+    star.position.set(Math.cos(ang) * 0.36, 0.26, Math.sin(ang) * 0.36);
+    stunRing.add(star);
+  }
+
+  group.add(huntMark, stunRing);
+  return group;
+}
+
 
 
 

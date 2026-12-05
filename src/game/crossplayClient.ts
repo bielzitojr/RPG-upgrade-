@@ -136,6 +136,10 @@ export class CrossplayClient {
     this.send({ type: 'action:bielSkill', skill, dirX, dirZ, targetDist });
   }
 
+  public sendMartinsAim(dirX: number, dirZ: number): void {
+    this.send({ type: 'input:martinsAim', dirX, dirZ });
+  }
+
   public sendBuySkill(skill: BielSkillId): void {
     this.send({ type: 'action:buySkill', skill });
   }

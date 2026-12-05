@@ -3,9 +3,29 @@ import test from 'node:test';
 import {
   BIEL_PASSIVE_META,
   BIEL_SKILL_ORDER,
+  MARTINS_PASSIVE_META,
+  TAIGA_PASSIVE_META,
+  getEffectiveHeroSkillMeta,
   getHeroSkillMeta,
 } from './bielSkills';
-import { CHARACTERS } from './characters';
+import { CHARACTERS, getCharacterForms } from './characters';
+import {
+  DEFAULT_TIGER_TAIL_PHYSICS_CONFIG,
+  createTigerTailPhysicsState,
+  resetTigerTailPhysicsState,
+  solveTigerTailIdlePose,
+  stepTigerTailPhysics,
+} from './tigerTailPhysics';
+import {
+  DEFAULT_SLIME_SOFT_BODY_CONFIG,
+  SLIME_NODE_COUNT,
+  SLIME_NODE_SPECS,
+  createDefaultSlimeSoftBodyConfig,
+  createSlimeSoftBodyState,
+  resetSlimeSoftBodyState,
+  sanitizeSlimeSoftBodyConfig,
+  stepSlimeSoftBodyPhysics,
+} from './slimeSoftBody';
 import { NPC_ORDER, areAllQuestsCompleted } from './quests';
 import {
   RustMirroredGameWorld,
@@ -25,6 +45,7 @@ import {
   resolveZone1ActorObstacles,
   resolveZone2ActorObstacles,
   resolveZone3ActorObstacles,
+  resolveTaigaLeapTrajectory,
 } from './worldObstacles';
 
 test('projéteis são bloqueados por obstáculos estáticos em todas as zonas e no esgoto', () => {
@@ -108,6 +129,9 @@ test('todos os 12 personagens podem comprar, equipar e conjurar habilidades com 
 
       const buy = world.buySkill(skillId);
       assert.equal(buy.ok, true, `${hero} deve poder comprar ${skillId}`);
+    }
+
+    for (const skillId of BIEL_SKILL_ORDER) {
       assert.equal(
         world.useBielSkill(skillId, 1, 0),
         true,
@@ -908,6 +932,849 @@ test('Francis R Despertar do Colosso: transfere atributos, controle remoto de Q/
     'Deve emitir FrancisColossusReturn com exhausted=true',
   );
 });
+
+test('Martins Passiva Cadência Ancestral: acúmulos, velocidade de ataque, golpe fortalecido e decaimento gradual', () => {
+  assert.equal(MARTINS_PASSIVE_META.name, 'Cadência Ancestral');
+  const world = new RustMirroredGameWorld('martins');
+  const mob = world.enemies.find((e) => e.zone === 1 && !e.isBoss)!;
+  mob.hp = 2000;
+  mob.maxHp = 2000;
+  mob.x = world.biel.x + 1.5;
+  mob.z = world.biel.z;
+
+  // Acertar ataques básicos acumula até 5 cargas e reduz attackCooldown progressivamente
+  const hpBefore = mob.hp;
+  assert.equal(world.performBasicAttack(1, 0), true);
+  const dmg1 = hpBefore - mob.hp;
+  const cdAt1 = world.biel.attackCooldown;
+  assert.equal(world.biel.martinsCadenceStacks, 1);
+
+  for (let s = 2; s <= 5; s++) {
+    world.biel.attackCooldown = 0;
+    mob.x = world.biel.x + 1.5;
+    mob.z = world.biel.z;
+    assert.equal(world.performBasicAttack(1, 0), true);
+    assert.equal(world.biel.martinsCadenceStacks, s);
+  }
+  assert.ok(world.biel.attackCooldown < cdAt1, 'Mais cargas de Cadência devem acelerar os ataques básicos');
+
+  // Com 5 cargas: errar um golpe NÃO desperdiça as cargas na hora
+  world.biel.attackCooldown = 0;
+  assert.equal(world.performBasicAttack(-1, 0), true);
+  assert.equal(world.biel.martinsCadenceStacks, 5);
+
+  // Acertar com 5 cargas consome, causa dano extra, cura e emite MartinsEmpoweredHit com a forma anterior
+  world.biel.hp = world.biel.maxHp - 50;
+  const hpHeroBefore = world.biel.hp;
+  const expectedForm = world.biel.martinsLastStrikeForm;
+  const mobHpBeforeEmp = mob.hp;
+  world.biel.attackCooldown = 0;
+  mob.x = world.biel.x + 1.5;
+  mob.z = world.biel.z;
+  assert.equal(world.performBasicAttack(1, 0), true);
+  const empDmg = mobHpBeforeEmp - mob.hp;
+  assert.equal(world.biel.martinsCadenceStacks, 0, 'Golpe fortalecido consome as 5 cargas');
+  assert.ok(empDmg > dmg1 * 1.4, 'Golpe fortalecido deve causar dano adicional');
+  assert.ok(world.biel.hp > hpHeroBefore, 'Golpe fortalecido deve recuperar vida');
+  const empEvt = world.events.find((e) => e.type === 'MartinsEmpoweredHit');
+  assert.ok(empEvt && empEvt.type === 'MartinsEmpoweredHit');
+  assert.equal(empEvt.form, expectedForm);
+
+  // Decaimento gradual após ficar segundos sem acertar
+  world.biel.martinsCadenceStacks = 3;
+  world.biel.martinsCadenceTimer = 0.1;
+  for (let i = 0; i < 25; i++) {
+    world.tick(0.1, 0, 0);
+  }
+  assert.ok((world.biel.martinsCadenceStacks ?? 0) < 3, 'Cargas devem desaparecer gradualmente ao ficar sem acertar');
+});
+
+test('Martins Q Sequência de Capoeira: 3 golpes com reativação acelerada e +1 Cadência ao acertar os 3 no mesmo alvo', () => {
+  const world = new RustMirroredGameWorld('martins');
+  world.biel.unlockedSkills = ['bolaDeFogo'];
+  world.biel.equippedSkills = ['bolaDeFogo'];
+
+  const mob = world.enemies.find((e) => e.zone === 1 && !e.isBoss)!;
+  mob.hp = 2000;
+  mob.maxHp = 2000;
+  mob.x = world.biel.x + 1.6;
+  mob.z = world.biel.z;
+
+  // 1º golpe (soco rápido)
+  assert.equal(world.useBielSkill('bolaDeFogo', 1, 0, 2), true);
+  const dmgAfter1 = 2000 - mob.hp;
+  assert.equal(world.biel.martinsCapoeiraStep, 1);
+
+  // Reativar Q imediatamente dispara o 2º golpe (cotovelada com dano maior)
+  mob.x = world.biel.x + 1.6;
+  mob.z = world.biel.z;
+  assert.equal(world.useBielSkill('bolaDeFogo', 1, 0, 2), true);
+  const dmgAfter2 = 2000 - mob.hp - dmgAfter1;
+  assert.equal(world.biel.martinsCapoeiraStep, 2);
+  assert.ok(dmgAfter2 > dmgAfter1, '2º golpe (cotovelada) deve causar mais dano que o 1º');
+
+  // Reativar Q novamente dispara o 3º golpe (chute em área + empurrão + 1 carga de Cadência)
+  mob.x = world.biel.x + 1.6;
+  mob.z = world.biel.z;
+  const mobXBeforeKick = mob.x;
+  assert.equal(world.useBielSkill('bolaDeFogo', 1, 0, 2), true);
+  assert.equal(world.biel.martinsCapoeiraStep, 0);
+  assert.ok(mob.x > mobXBeforeKick, '3º golpe (chute circular) deve empurrar o inimigo');
+  assert.equal(world.biel.martinsCadenceStacks, 1, 'Acertar todos os 3 golpes no mesmo alvo concede 1 Cadência');
+});
+
+test('Martins W Guarda de Ferro: bloqueia dano frontal, não bloqueia pelas costas e libera Contra-ataque (+2 Cadência)', () => {
+  const world = new RustMirroredGameWorld('martins');
+  world.biel.unlockedSkills = ['estacaDeGelo'];
+  world.biel.equippedSkills = ['estacaDeGelo'];
+  world.biel.x = 0;
+  world.biel.z = 0;
+
+  // Guarda voltada para +X
+  assert.equal(world.useBielSkill('estacaDeGelo', 1, 0, 2), true);
+  assert.ok((world.biel.martinsGuardTimer ?? 0) > 0);
+
+  // Ataque vindo de trás (-X) NÃO é bloqueado
+  const hpBeforeBack = world.biel.hp;
+  world.enemyProjectiles.push({
+    id: 88001,
+    kind: 'amethyst',
+    x: -0.4,
+    y: 1,
+    z: 0,
+    vx: 5,
+    vz: 0,
+    radius: 0.9,
+    damage: 30,
+    ttl: 1,
+    inSewer: false,
+  });
+  world.tick(0.05, 0, 0);
+  const backDmg = hpBeforeBack - world.biel.hp;
+  assert.equal(world.biel.martinsGuardBlocked, false, 'Ataque pelas costas não deve ativar o bloqueio frontal');
+
+  // Ataque vindo da frente (+X) É bloqueado e reduzido
+  const hpBeforeFront = world.biel.hp;
+  world.biel.invulnTimer = 0;
+  world.enemyProjectiles.push({
+    id: 88002,
+    kind: 'amethyst',
+    x: 0.4,
+    y: 1,
+    z: 0,
+    vx: -5,
+    vz: 0,
+    radius: 0.9,
+    damage: 30,
+    ttl: 1,
+    inSewer: false,
+  });
+  world.tick(0.05, 0, 0);
+  const frontDmg = hpBeforeFront - world.biel.hp;
+  assert.ok(frontDmg < backDmg, 'Dano frontal durante Guarda de Ferro deve ser reduzido');
+  assert.equal(world.biel.martinsGuardBlocked, true, 'Bloqueio bem-sucedido libera Contra-ataque');
+  assert.ok((world.biel.martinsGuardCounterTimer ?? 0) > 0);
+
+  // Reativar W executa Contra-ataque e concede +2 Cadência ao acertar
+  const mob = world.enemies.find((e) => e.zone === 1 && !e.isBoss)!;
+  mob.x = world.biel.x + 1.5;
+  mob.z = world.biel.z;
+  mob.hp = 1500;
+  mob.maxHp = 1500;
+  assert.equal(world.useBielSkill('estacaDeGelo', 1, 0, 2), true);
+  assert.ok(mob.hp < 1500, 'Contra-ataque deve causar dano elevado');
+  assert.equal(world.biel.martinsCadenceStacks, 2, 'Contra-ataque bem-sucedido concede 2 cargas de Cadência');
+});
+
+test('Martins E Passo Entre Mundos: teleporte, onda de energia, alcance extra e preserva 5 cargas', () => {
+  const world = new RustMirroredGameWorld('martins');
+  world.biel.unlockedSkills = ['laminaDeAgua'];
+  world.biel.equippedSkills = ['laminaDeAgua'];
+  world.biel.x = 0;
+  world.biel.z = 0;
+  world.biel.martinsCadenceStacks = 5;
+  world.biel.martinsCadenceTimer = 4.0;
+
+  const mob = world.enemies.find((e) => e.zone === 1 && !e.isBoss)!;
+  mob.x = 6.0;
+  mob.z = 0;
+  mob.hp = 1500;
+  mob.maxHp = 1500;
+
+  assert.equal(world.useBielSkill('laminaDeAgua', 1, 0, 6), true);
+  assert.ok(world.biel.x > 4.5, 'E deve teleportar Martins até a posição alvo');
+  assert.ok(mob.hp < 1500, 'Onda de energia ao surgir deve causar dano ao inimigo próximo');
+  assert.equal(world.biel.martinsCadenceStacks, 5, 'Passo Entre Mundos deve preservar as 5 cargas de Cadência');
+  assert.ok((world.biel.martinsStepReachBuffTimer ?? 0) > 0, 'Surgir perto do alvo aumenta alcance do próximo básico');
+  assert.ok(world.events.some((e) => e.type === 'MartinsWorldStep' && e.rangeBuffed));
+
+  // Próximo ataque básico aproveita o alcance estendido mesmo a 3.4m
+  world.biel.attackCooldown = 0;
+  mob.x = world.biel.x + 3.4;
+  mob.z = world.biel.z;
+  const hpBeforeLongPunch = mob.hp;
+  assert.equal(world.performBasicAttack(1, 0), true);
+  assert.ok(mob.hp < hpBeforeLongPunch, 'Buff do E permite acertar ataque básico com maior alcance');
+  assert.equal(world.biel.martinsStepReachBuffTimer, 0, 'Buff de alcance é consumido no ataque básico');
+});
+
+test('Martins R Roda de Combate: direcionável pelo cursor, bônus com 5 cargas, sem invulnerabilidade e interrompida por controle', () => {
+  const world = new RustMirroredGameWorld('martins');
+  world.biel.unlockedSkills = ['chuvaDePedras'];
+  world.biel.equippedSkills = ['chuvaDePedras'];
+  world.biel.martinsCadenceStacks = 5;
+
+  const mobNorth = world.enemies.find((e) => e.zone === 1 && !e.isBoss)!;
+  mobNorth.x = world.biel.x;
+  mobNorth.z = world.biel.z - 2.2;
+  mobNorth.hp = 2000;
+  mobNorth.maxHp = 2000;
+
+  assert.equal(world.useBielSkill('chuvaDePedras', 1, 0, 2), true);
+  assert.ok((world.biel.martinsUltTimer ?? 0) > 0);
+  assert.equal(world.biel.martinsUltEmpowered, true, 'Iniciar R com 5 cargas ativa bônus no golpe final');
+  assert.equal(world.biel.invulnTimer ?? 0, 0, 'Roda de Combate não concede invulnerabilidade');
+
+  // Cursor aponta para o Norte (-Z)
+  world.updateMartinsRodaAim(0, -1);
+  for (let i = 0; i < 40; i++) {
+    world.tick(0.05, 0, 0);
+  }
+  assert.ok(mobNorth.hp < 2000, 'Roda direcionada para o cursor deve atingir inimigos na direção apontada');
+
+  // Se sofrer controle durante a Roda de Combate, ela é interrompida
+  world.biel.bielSkillCooldowns!.chuvaDePedras = 0;
+  assert.equal(world.useBielSkill('chuvaDePedras', 1, 0, 2), true);
+  assert.ok((world.biel.martinsUltTimer ?? 0) > 0);
+  assert.equal(world.applyPlayerCrowdControl(), true);
+  assert.equal(world.biel.martinsUltTimer, 0, 'Controle deve interromper a Roda de Combate');
+  assert.ok(world.events.some((e) => e.type === 'MartinsRodaInterrupted'));
+});
+
+test('Taiga Passiva Instinto da Divindade: essência corpo a corpo > distância, participação em eliminação, transformação permanente e reset ao trocar', () => {
+  assert.equal(TAIGA_PASSIVE_META.name, 'Instinto da Divindade');
+  const world = new RustMirroredGameWorld('taiga');
+  world.biel.unlockedSkills = ['bolaDeFogo', 'estacaDeGelo', 'laminaDeAgua', 'chuvaDePedras'];
+  world.biel.equippedSkills = ['bolaDeFogo', 'estacaDeGelo', 'laminaDeAgua', 'chuvaDePedras'];
+
+  const meleeMob = world.enemies.find((e) => e.zone === 1 && !e.isBoss)!;
+  meleeMob.hp = 2000;
+  meleeMob.maxHp = 2000;
+  meleeMob.x = world.biel.x + 1.8;
+  meleeMob.z = world.biel.z;
+
+  // Golpe básico corpo a corpo concede 0.1% (1% a cada 10 ataques/habilidades)
+  assert.equal(world.performBasicAttack(1, 0), true);
+  const essenceAfterMelee = world.biel.taigaEssence ?? 0;
+  assert.ok(
+    Math.abs(essenceAfterMelee - 0.1) < 1e-6,
+    'Golpe corpo a corpo deve conceder 0.1% de Essência da Caçada',
+  );
+
+  // 10 ataques/habilidades corpo a corpo acumulam exatamente 1% de essência
+  for (let i = 1; i < 10; i++) {
+    world.biel.attackCooldown = 0;
+    meleeMob.hp = 2000;
+    meleeMob.x = world.biel.x + 1.8;
+    meleeMob.z = world.biel.z;
+    assert.equal(world.performBasicAttack(1, 0), true);
+  }
+  assert.equal(
+    world.getHudSnapshot().taigaEssence,
+    1,
+    '10 ataques corpo a corpo devem conceder 1% de Essência no HUD',
+  );
+
+  // Ranged/borda de habilidade à distância (R em 4.2m + impactX 2.35 => >3.6m) concede menos essência por golpe (0.05 vs 0.1)
+  const worldRanged = new RustMirroredGameWorld('taiga');
+  worldRanged.biel.unlockedSkills = ['chuvaDePedras'];
+  worldRanged.biel.equippedSkills = ['chuvaDePedras'];
+  const farMob = worldRanged.enemies.find((e) => e.zone === 1 && !e.isBoss)!;
+  farMob.hp = 2000;
+  farMob.maxHp = 2000;
+  farMob.x = worldRanged.biel.x + 5.2;
+  farMob.z = worldRanged.biel.z;
+  assert.equal(worldRanged.useBielSkill('chuvaDePedras', 1, 0, 2.35), true);
+  const essenceAfterRanged = worldRanged.biel.taigaEssence ?? 0;
+  assert.ok(
+    essenceAfterMelee > essenceAfterRanged && essenceAfterRanged > 0,
+    'Acertar inimigos corpo a corpo deve conceder mais essência do que à distância',
+  );
+
+  // Participar de eliminação concede essência adicional e atingir 100% transforma permanentemente
+  world.biel.taigaEssence = 99.75;
+  meleeMob.hp = 5;
+  world.biel.attackCooldown = 0;
+  assert.equal(world.performBasicAttack(1, 0), true);
+  world.tick(0.05, 0, 0);
+  assert.equal(world.biel.taigaEssence, 100);
+  assert.equal(world.biel.taigaTigerForm, true, 'Ao atingir 100%, Taiga deve se transformar em tigresa sobrenatural');
+  assert.ok(world.events.some((e) => e.type === 'TaigaTransformed'));
+  assert.equal(
+    getEffectiveHeroSkillMeta('taiga', 'bolaDeFogo', false, true).name,
+    'Garras da Predadora',
+  );
+
+  // Morrer e renascer preserva a transformação permanente em Tigresa
+  world.biel.hp = 0;
+  world.tick(0.05, 0, 0);
+  assert.equal(world.biel.taigaTigerForm, true, 'Transformação em tigresa deve permanecer após morrer e renascer');
+
+  // Trocar de personagem reinicia o estado de transformação
+  world.devTestMode = true;
+  assert.equal(world.switchDevCharacter('biel'), true);
+  assert.equal(world.biel.taigaTigerForm, false);
+  assert.equal(world.biel.taigaEssence, 0);
+});
+
+test('Taiga Forma Humana (Paladina): Q Corte Incandescente (+reativar), W Bênção da Guardiã, E Investida Flamejante e R Julgamento Celestial', () => {
+  const world = new RustMirroredGameWorld('taiga');
+  world.biel.unlockedSkills = ['bolaDeFogo', 'estacaDeGelo', 'laminaDeAgua', 'chuvaDePedras'];
+  world.biel.equippedSkills = ['bolaDeFogo', 'estacaDeGelo', 'laminaDeAgua', 'chuvaDePedras'];
+  world.biel.x = 0;
+  world.biel.z = 0;
+
+  const innerMob = world.enemies.find((e) => e.zone === 1 && !e.isBoss)!;
+  const outerMob = world.enemies.find((e) => e.zone === 1 && !e.isBoss && e.id !== innerMob.id)!;
+  innerMob.hp = 2000;
+  innerMob.maxHp = 2000;
+  outerMob.hp = 2000;
+  outerMob.maxHp = 2000;
+  innerMob.x = 1.6; // dentro das duas lâminas
+  innerMob.z = 0;
+  outerMob.x = -3.4; // atingido apenas pelo corte externo
+  outerMob.z = 0;
+
+  // Q — Corte Incandescente + reativação oposta
+  assert.equal(world.useBielSkill('bolaDeFogo', 1, 0, 2), true);
+  const innerDmg = 2000 - innerMob.hp;
+  const outerDmg = 2000 - outerMob.hp;
+  assert.ok(innerDmg > outerDmg && outerDmg > 0, 'Acertar com as duas lâminas do Q deve causar dano adicional');
+  assert.ok((innerMob.dotTimer ?? 0) > 0, 'Q deve aplicar queimadura');
+  assert.ok((world.biel.taigaQRecastTimer ?? 0) > 0, 'Q deve liberar janela de reativação');
+  assert.equal(world.useBielSkill('bolaDeFogo', -1, 0, 2), true, 'Reativar Q deve executar o segundo corte na direção oposta');
+  assert.equal(world.biel.taigaQRecastTimer, 0);
+  assert.ok((world.biel.bielSkillCooldowns!.bolaDeFogo ?? 0) > 0);
+
+  // W — Bênção da Guardiã: escudo, resistência, acúmulo de energia divina e explosão ao reativar
+  assert.equal(world.useBielSkill('estacaDeGelo', 1, 0, 1), true);
+  assert.ok((world.biel.taigaGuardShield ?? 0) > 0);
+  assert.ok((world.biel.taigaGuardTimer ?? 0) > 0);
+  const hpBeforeProj = world.biel.hp;
+  world.enemyProjectiles.push({
+    id: 99101,
+    kind: 'amethyst',
+    x: world.biel.x + 0.3,
+    y: 1.0,
+    z: world.biel.z,
+    vx: -5,
+    vz: 0,
+    radius: 0.9,
+    damage: 35,
+    ttl: 1,
+    inSewer: false,
+  });
+  world.tick(0.05, 0, 0);
+  assert.ok((world.biel.taigaGuardStoredEnergy ?? 0) > 0, 'Receber dano durante W acumula energia divina');
+  assert.ok(world.biel.hp >= hpBeforeProj - 25, 'Escudo e resistência reduzem dano recebido');
+  innerMob.x = world.biel.x + 2.0;
+  innerMob.z = world.biel.z;
+  const hpBeforeBlast = innerMob.hp;
+  assert.equal(world.useBielSkill('estacaDeGelo', 1, 0, 1), true, 'Reativar W detona a Bênção da Guardiã');
+  assert.ok(innerMob.hp < hpBeforeBlast, 'Explosão da Bênção da Guardiã causa dano ao redor');
+  assert.ok(world.events.some((e) => e.type === 'TaigaGuardianBlast'));
+
+  // E — Investida Flamejante: rastro de fogo + redução de recarga ao acertar inimigo
+  world.biel.x = 0;
+  world.biel.z = 0;
+  innerMob.x = 2.5;
+  innerMob.z = 0;
+  assert.equal(world.useBielSkill('laminaDeAgua', 1, 0, 6), true);
+  const fullECd = world.biel.bielSkillCooldowns!.laminaDeAgua;
+  for (let i = 0; i < 8; i++) {
+    world.tick(0.05, 0, 0);
+  }
+  assert.ok(world.taigaFireZones.length > 0, 'E deve deixar rastro de fogo no chão');
+  assert.ok(world.biel.bielSkillCooldowns!.laminaDeAgua < fullECd * 0.75, 'Acertar inimigo no E deve reduzir recarga');
+
+  // R — Julgamento Celestial: dano escalado por vida perdida + bônus central + lentidão
+  const healthyMob = world.enemies.find((e) => e.zone === 1 && !e.isBoss && e.id !== innerMob.id && e.id !== outerMob.id)!;
+  const woundedMob = outerMob;
+  healthyMob.maxHp = 2000;
+  healthyMob.hp = 2000;
+  woundedMob.maxHp = 2000;
+  woundedMob.hp = 400; // 80% de vida perdida
+  healthyMob.x = world.biel.x + 2.35;
+  healthyMob.z = world.biel.z;
+  woundedMob.x = world.biel.x + 2.35;
+  woundedMob.z = world.biel.z + 0.4;
+  assert.equal(world.useBielSkill('chuvaDePedras', 1, 0, 2.35), true);
+  const dmgHealthy = 2000 - healthyMob.hp;
+  const dmgWounded = 400 - woundedMob.hp;
+  assert.ok(dmgWounded > dmgHealthy, 'R deve causar mais dano em alvos com mais vida perdida');
+  assert.ok((healthyMob.slowTimer ?? 0) > 0, 'R deve aplicar breve lentidão');
+  assert.ok(world.events.some((e) => e.type === 'TaigaCelestialJudgement'));
+});
+
+test('Taiga Forma Tigresa (Predadora): Q Garras + Marca de Caça, W Rugido (preparo + atordoamento), E Salto sobre obstáculos baixos + reset e R Execução', () => {
+  const world = new RustMirroredGameWorld('taiga');
+  world.biel.taigaEssence = 100;
+  world.biel.taigaTigerForm = true;
+  world.biel.unlockedSkills = ['bolaDeFogo', 'estacaDeGelo', 'laminaDeAgua', 'chuvaDePedras'];
+  world.biel.equippedSkills = ['bolaDeFogo', 'estacaDeGelo', 'laminaDeAgua', 'chuvaDePedras'];
+  world.biel.x = 0;
+  world.biel.z = 0;
+
+  const mob = world.enemies.find((e) => e.zone === 1 && !e.isBoss)!;
+  mob.maxHp = 3000;
+  mob.hp = 3000;
+  mob.x = world.biel.x + 1.8;
+  mob.z = world.biel.z;
+
+  // Q — Garras da Predadora: 2 cortes aplicam Marca de Caça; básico consome marca para dano extra e cura
+  assert.equal(world.useBielSkill('bolaDeFogo', 1, 0, 2), true);
+  for (let i = 0; i < 6; i++) {
+    world.tick(0.05, 0, 0);
+  }
+  assert.ok((mob.taigaHuntMarkTimer ?? 0) > 0, 'Acertar os 2 cortes do Q em Tigresa deve aplicar Marca de Caça');
+
+  world.biel.hp = world.biel.maxHp - 80;
+  const hpBeforeMarkProc = world.biel.hp;
+  world.biel.attackCooldown = 0;
+  mob.x = world.biel.x + 1.6;
+  mob.z = world.biel.z;
+  assert.equal(world.performBasicAttack(1, 0), true);
+  assert.equal(mob.taigaHuntMarkTimer ?? 0, 0, 'Ataque básico deve consumir Marca de Caça');
+  assert.ok(world.biel.hp > hpBeforeMarkProc, 'Consumir Marca de Caça deve curar Taiga');
+  assert.ok(world.events.some((e) => e.type === 'TaigaHuntMarkProc'));
+
+  // W — Rugido da Divindade: tempo de preparação -> explosão mágica, atordoamento e Marca de Caça
+  mob.x = world.biel.x + 2.4;
+  mob.z = world.biel.z;
+  const hpBeforeRoar = mob.hp;
+  assert.equal(world.useBielSkill('estacaDeGelo', 1, 0, 1), true);
+  assert.ok((world.biel.taigaRoarWindupTimer ?? 0) > 0, 'Rugido deve ter tempo de preparação');
+  assert.equal(mob.hp, hpBeforeRoar, 'Dano do Rugido só aplica após o preparo');
+  let roarBlastSeen = false;
+  for (let i = 0; i < 12; i++) {
+    world.tick(0.05, 0, 0);
+    if (world.events.some((e) => e.type === 'TaigaRoarBlast')) {
+      roarBlastSeen = true;
+    }
+  }
+  assert.ok(mob.hp < hpBeforeRoar, 'Rugido deve causar dano em área ao detonar');
+  assert.ok((mob.stunTimer ?? 0) > 0, 'Rugido deve atordoar inimigos atingidos');
+  assert.ok((mob.taigaHuntMarkTimer ?? 0) > 0, 'Rugido deve aplicar Marca de Caça');
+  assert.equal(roarBlastSeen, true, 'Deve emitir TaigaRoarBlast ao detonar o Rugido');
+
+  // E — Salto do Caçador: pula sobre obstáculo baixo (Altar em -13, 10), bloqueia parede grande e reduz recarga ao eliminar
+  const [landOverAltarX] = resolveTaigaLeapTrajectory(
+    -17.0,
+    10.0,
+    -9.0,
+    10.0,
+    { inSewer: false, zone2Unlocked: true, zone3Unlocked: true, zone4Unlocked: true },
+    (_px, _pz, lx, lz) => [lx, lz],
+  );
+  assert.ok(landOverAltarX > -10.0, 'Salto do Caçador deve atravessar obstáculos baixos como o Altar');
+  const [landBlockedWallX] = resolveTaigaLeapTrajectory(
+    18.0,
+    0.0,
+    26.0,
+    0.0,
+    { inSewer: false, zone2Unlocked: false, zone3Unlocked: false, zone4Unlocked: false },
+    (_px, _pz, lx, lz) => [lx, lz],
+  );
+  assert.ok(landBlockedWallX <= 22.0, 'Salto do Caçador NÃO deve atravessar paredes grandes da arena');
+
+  // Salto causando dano adicional em alvo marcado sem consumir a marca e refundando recarga ao abater
+  world.biel.x = 0;
+  world.biel.z = 0;
+  mob.x = 4.0;
+  mob.z = 0;
+  mob.hp = 15;
+  mob.taigaHuntMarkTimer = 5.0;
+  assert.equal(world.useBielSkill('laminaDeAgua', 1, 0, 4.0), true);
+  let leapImpactMarkedSeen = false;
+  let leapResetSeen = false;
+  for (let i = 0; i < 10; i++) {
+    world.tick(0.05, 0, 0);
+    if (world.events.some((e) => e.type === 'TaigaHunterLeapImpact' && e.hitMarked === true)) {
+      leapImpactMarkedSeen = true;
+    }
+    if (world.events.some((e) => e.type === 'TaigaLeapReset')) {
+      leapResetSeen = true;
+    }
+  }
+  assert.ok(mob.hp <= 0, 'Aterrissagem do Salto deve abater o alvo com pouca vida');
+  assert.equal(
+    leapImpactMarkedSeen,
+    true,
+    'Salto em alvo marcado deve registrar bônus de marca sem exigi-la depois',
+  );
+  assert.equal(
+    leapResetSeen,
+    true,
+    'Eliminar inimigo com Salto do Caçador deve reduzir drasticamente a recarga',
+  );
+  assert.ok((world.biel.bielSkillCooldowns!.laminaDeAgua ?? 99) < 4.0);
+
+  // R — Execução do Predador: perseguição + impacto + garras + mordida final + recompensa de eliminação (cura + velocidade)
+  world.biel.x = 0;
+  world.biel.z = 0;
+  const execMob = world.enemies.find((e) => e.zone === 1 && !e.isBoss && e.hp > 0)!;
+  execMob.maxHp = 260;
+  execMob.hp = 65;
+  execMob.x = world.biel.x + 5.0;
+  execMob.z = world.biel.z;
+  world.biel.hp = world.biel.maxHp - 90;
+  const hpBeforeExec = world.biel.hp;
+
+  assert.equal(world.useBielSkill('chuvaDePedras', 1, 0, 5.0), true);
+  let predatorStepSeen = false;
+  for (let i = 0; i < 25; i++) {
+    world.tick(0.05, 0, 0);
+    if (world.events.some((e) => e.type === 'TaigaPredatorStep')) {
+      predatorStepSeen = true;
+    }
+  }
+  assert.ok(execMob.hp <= 0, 'Execução do Predador deve eliminar o alvo ferido');
+  assert.ok(world.biel.hp > hpBeforeExec, 'Eliminar com R de Tigresa deve recuperar vida');
+  assert.ok((world.biel.taigaPredatorHasteTimer ?? 0) > 0, 'Eliminar com R de Tigresa deve conceder aumento de velocidade');
+  assert.equal(predatorStepSeen, true);
+});
+
+test('Tigre: física procedural da cauda (Spring Bone) reage a curvas, aceleração/parada, salto/pouso e configurações sem instabilidade', () => {
+  const zeroPose = { baseX: 0, baseY: 0, midX: 0, midY: 0, tipX: 0, tipY: 0 };
+  const state = createTigerTailPhysicsState();
+
+  // Inicialização
+  stepTigerTailPhysics(
+    state,
+    { dt: 0.016, elapsed: 0, yaw: 0, vx: 0, vz: 0, turnRate: 0, speedNorm: 0, verticalY: 0, isAirborne: false, basePose: zeroPose },
+    DEFAULT_TIGER_TAIL_PHYSICS_CONFIG,
+  );
+
+  // Animação-base orgânica de Idle combinada à física (relaxado, atento, alerta)
+  let minIdleBaseY = Infinity;
+  let maxIdleBaseY = -Infinity;
+  let minIdleTipY = Infinity;
+  let maxIdleTipY = -Infinity;
+  let minIdleTipX = Infinity;
+  let maxIdleTipX = -Infinity;
+  for (let i = 1; i <= 180; i++) {
+    const t = i * 0.05;
+    const basePose = solveTigerTailIdlePose(t, 0.1);
+    const out = stepTigerTailPhysics(
+      state,
+      { dt: 0.05, elapsed: t, yaw: 0, vx: 0, vz: 0, turnRate: 0, speedNorm: 0, verticalY: 0, isAirborne: false, basePose },
+      DEFAULT_TIGER_TAIL_PHYSICS_CONFIG,
+    );
+    minIdleBaseY = Math.min(minIdleBaseY, out.baseY);
+    maxIdleBaseY = Math.max(maxIdleBaseY, out.baseY);
+    minIdleTipY = Math.min(minIdleTipY, out.tipY);
+    maxIdleTipY = Math.max(maxIdleTipY, out.tipY);
+    minIdleTipX = Math.min(minIdleTipX, out.tipX);
+    maxIdleTipX = Math.max(maxIdleTipX, out.tipX);
+  }
+  const baseSwingSpan = maxIdleBaseY - minIdleBaseY;
+  const tipSwingSpan = maxIdleTipY - minIdleTipY;
+  assert.ok(tipSwingSpan > 0.25, 'Ponta da cauda parada deve realizar movimentos orgânicos perceptíveis');
+  assert.ok(tipSwingSpan > baseSwingSpan * 2.0, 'Ponta da cauda deve ter liberdade maior que a base');
+  assert.ok(maxIdleTipX - minIdleTipX > 0.08, 'Cauda parada deve variar elevação e curvatura');
+
+  // Variações comportamentais: Relaxado < Atento < Alerta em elevação da base
+  const relaxedAvgBaseX =
+    [0, 1, 2, 3, 4].reduce((s, k) => s + solveTigerTailIdlePose(k * 1.3, 0.0).baseX, 0) / 5;
+  const attentiveAvgBaseX =
+    [0, 1, 2, 3, 4].reduce((s, k) => s + solveTigerTailIdlePose(k * 1.3, 0.5).baseX, 0) / 5;
+  const alertAvgBaseX =
+    [0, 1, 2, 3, 4].reduce((s, k) => s + solveTigerTailIdlePose(k * 1.3, 1.0).baseX, 0) / 5;
+  assert.ok(attentiveAvgBaseX > relaxedAvgBaseX, 'Idle atento deve manter cauda mais elevada que relaxado');
+  assert.ok(alertAvgBaseX > attentiveAvgBaseX, 'Idle alerta deve elevar e firmar ainda mais a base da cauda');
+
+  // Padrão não repetitivo: intervalos iguais não produzem exatamente o mesmo ângulo
+  const pA = solveTigerTailIdlePose(2.4, 0.15);
+  const pB = solveTigerTailIdlePose(2.4 + Math.PI * 2, 0.15);
+  assert.ok(Math.abs(pA.tipY - pB.tipY) > 0.015, 'Movimento em Idle deve evitar repetição periódica rígida');
+
+  // Curva rápida à esquerda (turnRate > 0) deve gerar atraso lateral físico progressivo até a ponta
+  resetTigerTailPhysicsState(state);
+  stepTigerTailPhysics(
+    state,
+    { dt: 0.016, elapsed: 0, yaw: 0, vx: 0, vz: 7.5, turnRate: 0, speedNorm: 1.0, verticalY: 0, isAirborne: false, basePose: zeroPose },
+    DEFAULT_TIGER_TAIL_PHYSICS_CONFIG,
+  );
+  let turnAngles = zeroPose;
+  for (let i = 1; i <= 15; i++) {
+    turnAngles = stepTigerTailPhysics(
+      state,
+      { dt: 0.016, elapsed: i * 0.016, yaw: 0, vx: 0, vz: 7.5, turnRate: 0.9, speedNorm: 1.0, verticalY: 0, isAirborne: false, basePose: zeroPose },
+      DEFAULT_TIGER_TAIL_PHYSICS_CONFIG,
+    );
+  }
+  assert.ok(turnAngles.tipY > 0.15, 'Curva deve deslocar a ponta da cauda com atraso lateral');
+  assert.ok(Math.abs(turnAngles.tipY) > Math.abs(turnAngles.baseY), 'Ponta da cauda deve responder com mais amplitude que a base');
+
+  // Parada brusca: cauda continua se movimentando por inércia antes de estabilizar suavemente
+  const atStop = stepTigerTailPhysics(
+    state,
+    { dt: 0.016, elapsed: 0.3, yaw: 0, vx: 0, vz: 0, turnRate: 0, speedNorm: 0, verticalY: 0, isAirborne: false, basePose: zeroPose },
+    DEFAULT_TIGER_TAIL_PHYSICS_CONFIG,
+  );
+  assert.ok(Math.abs(atStop.tipY) > 0.05 || Math.abs(atStop.tipX) > 0.05, 'Ao parar, a cauda deve manter inércia residual');
+  let settledAngles = zeroPose;
+  for (let i = 0; i < 120; i++) {
+    settledAngles = stepTigerTailPhysics(
+      state,
+      { dt: 0.016, elapsed: 0.3 + i * 0.016, yaw: 0, vx: 0, vz: 0, turnRate: 0, speedNorm: 0, verticalY: 0, isAirborne: false, basePose: zeroPose },
+      DEFAULT_TIGER_TAIL_PHYSICS_CONFIG,
+    );
+  }
+  assert.ok(Math.abs(settledAngles.tipY) < 0.12, 'Após parar, a cauda deve amortecer a curva e estabilizar no balanço sutil');
+  assert.ok(Math.abs(state.yawVels[2]) < 0.25, 'Após parar, velocidade residual da cauda deve permanecer suave');
+
+  // Salto, queda e aterrissagem + limites anatômicos (sem explosão ou auto-colisão)
+  resetTigerTailPhysicsState(state);
+  stepTigerTailPhysics(
+    state,
+    { dt: 0.016, elapsed: 0, yaw: 0, vx: 0, vz: 6, turnRate: 0, speedNorm: 0.8, verticalY: 0, isAirborne: false, basePose: zeroPose },
+    DEFAULT_TIGER_TAIL_PHYSICS_CONFIG,
+  );
+  // Subida e queda
+  for (let i = 1; i <= 10; i++) {
+    stepTigerTailPhysics(
+      state,
+      { dt: 0.016, elapsed: i * 0.016, yaw: 0, vx: 0, vz: 6, turnRate: 0, speedNorm: 0.8, verticalY: 1.5 - i * 0.12, isAirborne: true, basePose: zeroPose },
+      DEFAULT_TIGER_TAIL_PHYSICS_CONFIG,
+    );
+  }
+  const landed = stepTigerTailPhysics(
+    state,
+    { dt: 0.016, elapsed: 0.2, yaw: 0, vx: 0, vz: 2, turnRate: 0, speedNorm: 0.3, verticalY: 0, isAirborne: false, basePose: zeroPose },
+    { ...DEFAULT_TIGER_TAIL_PHYSICS_CONFIG, intensity: 1.8, stiffness: 80, gravity: 2.0 },
+  );
+  assert.ok(Number.isFinite(landed.baseX) && Number.isFinite(landed.tipX));
+  assert.ok(landed.baseX + landed.midX + landed.tipX <= 1.26, 'Auto-colisão corporal deve limitar dobra excessiva para frente');
+});
+
+test('Sistema de Transformação (Exclusivo Teste Dev): visibilidade, troca em tempo real e isolamento do modo normal', () => {
+  // Personagens com apenas 1 forma não exibem múltiplos estados
+  assert.equal(getCharacterForms('biel').length, 1);
+  assert.equal(getCharacterForms('francis').length, 1);
+  assert.equal(getCharacterForms('taiga').length, 2);
+
+  // Modo normal (solo) NUNCA permite trocar forma manualmente nem expõe devCharacterForms no HUD
+  const soloTaiga = new RustMirroredGameWorld('taiga');
+  assert.equal(soloTaiga.getHudSnapshot().devCharacterForms, undefined);
+  assert.equal(soloTaiga.switchDevCharacterForm('tigre'), false);
+  assert.equal(soloTaiga.biel.taigaTigerForm, false);
+
+  // Teste Dev: personagem de 1 forma (biel) oculta a seção no HUD
+  const devWorld = RustMirroredGameWorld.createDevTest('biel');
+  assert.equal(devWorld.getHudSnapshot().devCharacterForms, undefined);
+  assert.equal(devWorld.switchDevCharacterForm('tigre'), false);
+
+  // Teste Dev com Taiga: exibe FORMA DO PERSONAGEM, alterna em tempo real preservando posição/rotação/progresso
+  assert.equal(devWorld.switchDevCharacter('taiga'), true);
+  devWorld.biel.x = 7.25;
+  devWorld.biel.z = -4.5;
+  devWorld.biel.yaw = 1.23;
+  devWorld.totalKills = 9;
+  const baseTaigaSpeedStatic = CHARACTERS.taiga.baseSpeed;
+
+  const hudHuman = devWorld.getHudSnapshot();
+  assert.equal(hudHuman.devCharacterForms?.length, 2);
+  assert.equal(hudHuman.devCurrentFormId, 'humana');
+
+  assert.equal(devWorld.switchDevCharacterForm('tigre'), true);
+  const hudTiger = devWorld.getHudSnapshot();
+  assert.equal(hudTiger.devCurrentFormId, 'tigre');
+  assert.equal(devWorld.biel.taigaTigerForm, true);
+  assert.equal(devWorld.biel.x, 7.25, 'Posição X deve ser preservada na troca de forma');
+  assert.equal(devWorld.biel.z, -4.5, 'Posição Z deve ser preservada na troca de forma');
+  assert.equal(devWorld.biel.yaw, 1.23, 'Rotação deve ser preservada na troca de forma');
+  assert.equal(devWorld.totalKills, 9, 'Partida não deve reiniciar ao trocar forma');
+  assert.ok(hudTiger.speed > hudHuman.speed, 'Forma de Tigre deve respeitar velocidade própria da forma');
+  assert.equal(CHARACTERS.taiga.baseSpeed, baseTaigaSpeedStatic, 'Dados base do personagem não devem ser mutados');
+
+  // Reverter para Forma Humana em tempo real
+  assert.equal(devWorld.switchDevCharacterForm('humana'), true);
+  assert.equal(devWorld.biel.taigaTigerForm, false);
+  assert.equal(devWorld.getHudSnapshot().devCurrentFormId, 'humana');
+});
+
+test('Slime Física Gelatinosa: sanitização, coesão entre nós, Idle orgânico, salto/impacto, curva e parada brusca', () => {
+  // 1) Sanitização dos 10 parâmetros globais e por região sem mutar padrões
+  const clampedCfg = sanitizeSlimeSoftBodyConfig({
+    global: {
+      elasticity: 99,
+      viscosity: -5,
+      stiffness: 999,
+      gravity: -2,
+      surfaceTension: 50,
+      recoverySpeed: 0,
+      oscillationIntensity: 10,
+      damping: 0.1,
+      accelSensitivity: 88,
+      impactIntensity: -3,
+    },
+    regions: {
+      crown: { elasticity: 9, gravity: -1 } as typeof DEFAULT_SLIME_SOFT_BODY_CONFIG.regions.crown,
+    } as typeof DEFAULT_SLIME_SOFT_BODY_CONFIG.regions,
+  });
+  assert.equal(clampedCfg.global.elasticity, 2.2);
+  assert.equal(clampedCfg.global.viscosity, 0.1);
+  assert.equal(clampedCfg.global.stiffness, 120);
+  assert.equal(clampedCfg.global.gravity, 0);
+  assert.equal(clampedCfg.global.surfaceTension, 2.2);
+  assert.equal(clampedCfg.global.recoverySpeed, 0.2);
+  assert.equal(clampedCfg.global.damping, 1.5);
+  assert.equal(clampedCfg.regions.crown.elasticity, 2.2);
+  assert.equal(clampedCfg.regions.crown.gravity, 0);
+  assert.equal(DEFAULT_SLIME_SOFT_BODY_CONFIG.global.elasticity, 1.0);
+
+  // 2) Idle orgânico contínuo: ondas ativas e variação de inchaço/reintegração nas saliências
+  const state = createSlimeSoftBodyState();
+  const cfg = createDefaultSlimeSoftBodyConfig();
+  let minLobeSwell = Infinity;
+  let maxLobeSwell = -Infinity;
+  let maxCrownDisp = 0;
+
+  for (let i = 0; i < 240; i++) {
+    const f = stepSlimeSoftBodyPhysics(
+      state,
+      {
+        dt: 1 / 60,
+        elapsed: i / 60,
+        worldX: 0,
+        worldZ: 0,
+        yaw: 0,
+        verticalY: 0,
+        isAirborne: false,
+      },
+      cfg,
+    );
+    assert.equal(f.nodes.length, SLIME_NODE_COUNT);
+    minLobeSwell = Math.min(minLobeSwell, f.nodes[1][3]);
+    maxLobeSwell = Math.max(maxLobeSwell, f.nodes[1][3]);
+    maxCrownDisp = Math.max(maxCrownDisp, Math.hypot(f.nodes[0][0], f.nodes[0][2]));
+    // Pontas basais nunca atravessam o chão
+    for (let n = 5; n < SLIME_NODE_COUNT; n++) {
+      assert.ok(
+        SLIME_NODE_SPECS[n].restY + f.nodes[n][1] >= 0.0079,
+        'Pontas basais não devem atravessar o piso',
+      );
+    }
+  }
+  assert.ok(
+    maxLobeSwell > 0 && minLobeSwell < maxLobeSwell - 0.02,
+    'Saliências em Idle devem alternar entre escorrimento/protuberância e reintegração',
+  );
+  assert.ok(maxCrownDisp > 0.005, 'Cúpula em Idle deve apresentar oscilação sutil contínua');
+
+  // 3) Corrida rápida (+Z) e Mudança de direção (curva) geram cisalhamento inercial e acoplamento
+  resetSlimeSoftBodyState(state);
+  let z = 0;
+  let yaw = 0;
+  let runFrame = stepSlimeSoftBodyPhysics(
+    state,
+    { dt: 0.016, elapsed: 0, worldX: 0, worldZ: z, yaw, verticalY: 0 },
+    cfg,
+  );
+  for (let i = 1; i <= 25; i++) {
+    z += 0.055; // ~3.4 m/s (corrida)
+    runFrame = stepSlimeSoftBodyPhysics(
+      state,
+      { dt: 0.016, elapsed: i * 0.016, worldX: 0, worldZ: z, yaw, verticalY: 0 },
+      cfg,
+    );
+  }
+  assert.ok(runFrame.shearZ < -0.02, 'Corrida para frente deve inclinar/atrasar o topo por inércia');
+
+  // Curva acentuada para +yaw gera resposta lateral (shearX)
+  let turnFrame = runFrame;
+  for (let i = 26; i <= 40; i++) {
+    yaw += 0.08;
+    z += 0.05;
+    turnFrame = stepSlimeSoftBodyPhysics(
+      state,
+      { dt: 0.016, elapsed: i * 0.016, worldX: 0, worldZ: z, yaw, verticalY: 0 },
+      cfg,
+    );
+  }
+  assert.ok(Math.abs(turnFrame.shearX) > 0.03, 'Mudança de direção deve gerar cisalhamento lateral por força centrífuga');
+
+  // 4) Parada brusca: mantém oscilação residual antes de estabilizar
+  const atStop = stepSlimeSoftBodyPhysics(
+    state,
+    { dt: 0.016, elapsed: 0.7, worldX: 0, worldZ: z, yaw, verticalY: 0 },
+    cfg,
+  );
+  assert.ok(
+    Math.abs(atStop.shearZ) > 0.01 || Math.abs(state.shearZVel) > 0.05,
+    'Parada brusca deve manter oscilação gelatinosa residual por inércia',
+  );
+
+  // 5) Salto (alongamento vertical) + Aterrissagem (achatamento e alargamento preservando volume + recuperação)
+  resetSlimeSoftBodyState(state);
+  stepSlimeSoftBodyPhysics(
+    state,
+    { dt: 0.016, elapsed: 0, worldX: 0, worldZ: 0, yaw: 0, verticalY: 0, isAirborne: false },
+    cfg,
+  );
+  let jumpFrame = stepSlimeSoftBodyPhysics(
+    state,
+    { dt: 0.016, elapsed: 0.016, worldX: 0, worldZ: 0, yaw: 0, verticalY: 0.15, isAirborne: true },
+    cfg,
+  );
+  for (let i = 2; i <= 8; i++) {
+    jumpFrame = stepSlimeSoftBodyPhysics(
+      state,
+      { dt: 0.016, elapsed: i * 0.016, worldX: 0, worldZ: 0, yaw: 0, verticalY: i * 0.08, isAirborne: true },
+      cfg,
+    );
+  }
+  assert.ok(jumpFrame.squashY > 1.03 && jumpFrame.squashXZ < 0.99, 'Subida no salto deve esticar verticalmente e afinar lateralmente');
+
+  // Descida rápida até impacto no solo
+  for (let i = 9; i <= 14; i++) {
+    stepSlimeSoftBodyPhysics(
+      state,
+      { dt: 0.016, elapsed: i * 0.016, worldX: 0, worldZ: 0, yaw: 0, verticalY: Math.max(0.05, 0.64 - (i - 8) * 0.11), isAirborne: true },
+      cfg,
+    );
+  }
+  let landFrame = stepSlimeSoftBodyPhysics(
+    state,
+    { dt: 0.016, elapsed: 0.25, worldX: 0, worldZ: 0, yaw: 0, verticalY: 0, isAirborne: false, externalImpact: 1.2 },
+    cfg,
+  );
+  for (let i = 1; i <= 4; i++) {
+    landFrame = stepSlimeSoftBodyPhysics(
+      state,
+      { dt: 0.016, elapsed: 0.25 + i * 0.016, worldX: 0, worldZ: 0, yaw: 0, verticalY: 0, isAirborne: false },
+      cfg,
+    );
+  }
+  assert.ok(landFrame.squashY < 0.92 && landFrame.squashXZ > 1.03, 'Impacto ao atingir o chão deve comprimir e alargar a massa');
+  assert.ok(landFrame.baseSpread > 0.04, 'Impacto deve espalhar a base viscosa');
+
+  // 6) Derretimento na morte
+  let meltFrame = landFrame;
+  for (let i = 0; i < 40; i++) {
+    meltFrame = stepSlimeSoftBodyPhysics(
+      state,
+      { dt: 0.016, elapsed: 0.5 + i * 0.016, worldX: 0, worldZ: 0, yaw: 0, verticalY: 0, deathMelt: 1 },
+      cfg,
+    );
+  }
+  assert.ok(meltFrame.squashY < 0.35 && meltFrame.baseSpread > 0.35, 'Derretimento na morte deve achatar e espalhar o slime como poça');
+});
+
+
+
+
 
 
 

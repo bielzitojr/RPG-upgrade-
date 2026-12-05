@@ -1,8 +1,12 @@
 import {
+  CITY_BOUNDS,
   CITY_WALL_SEGMENTS,
   FOREST_PROP_DATA,
   FOREST_ZONE_BOUNDS,
   getZoneFromCoords,
+  inEastGateOpening,
+  inNorthGateOpening,
+  inWestGateOpening,
 } from './forestZones.ts';
 import type { CityBoxObstacle, CityCircleObstacle, ZoneId } from './types.ts';
 
@@ -712,4 +716,105 @@ export function pointHitsStaticObstacle(
   }
 
   return false;
+}
+
+export function pointHitsTallWall(
+  x: number,
+  z: number,
+  ctx: ObstacleCheckContext,
+): boolean {
+  if (ctx.inSewer) {
+    return (
+      Math.abs(x) >= SEWER_BOUNDS.halfW - 0.55 ||
+      Math.abs(z) >= SEWER_BOUNDS.halfD - 0.55
+    );
+  }
+
+  // Limites externos e barreiras trancadas entre zonas são paredes grandes intransponíveis
+  if (z > 20.5) return true;
+  if (z > -21.2 && Math.abs(x) > 22.0) return true;
+  if (z <= -21.2 && z >= -28.0) {
+    if (!ctx.zone2Unlocked) return true;
+    if (Math.abs(x) > 3.6) return true;
+  }
+  if (z <= -28.0 && z >= -86.5 && Math.abs(x) > 31.5) return true;
+  if (z <= -86.5 && z >= -95.0) {
+    if (!ctx.zone3Unlocked) return true;
+    if (Math.abs(x) > 4.0) return true;
+  }
+  if (z <= -95.0 && z >= -182.0 && Math.abs(x) > 44.8) return true;
+  if (z <= -182.0 && z >= -192.0) {
+    if (!ctx.zone4Unlocked) return true;
+    if (Math.abs(x) > 4.1) return true;
+  }
+
+  const zone = getZoneFromCoords(x, z);
+  if (zone === 4) {
+    for (const [wx, wz, ww, wd] of CITY_WALL_SEGMENTS) {
+      if (
+        Math.abs(x - wx) <= ww * 0.5 + 0.35 &&
+        Math.abs(z - wz) <= wd * 0.5 + 0.35
+      ) {
+        return true;
+      }
+    }
+    // Edifícios / casas de 1-2 andares da cidade são paredes grandes
+    for (const h of CITY_HOUSE_SPECS) {
+      if (
+        Math.abs(x - h.x) <= h.w * 0.5 + 0.35 &&
+        Math.abs(z - h.z) <= h.d * 0.5 + 0.35
+      ) {
+        return true;
+      }
+    }
+    if (x < CITY_BOUNDS.minX && !inWestGateOpening(z)) return true;
+    if (x > CITY_BOUNDS.maxX && !inEastGateOpening(z)) return true;
+    if (z < CITY_BOUNDS.minZ && !inNorthGateOpening(x)) return true;
+    return false;
+  }
+
+  if (zone === 5 || zone === 6 || zone === 7) {
+    const b = FOREST_ZONE_BOUNDS[zone];
+    if (x < b.minX || x > b.maxX || z < b.minZ || z > b.maxZ) {
+      const inWestGate = zone === 5 && x >= b.maxX && inWestGateOpening(z);
+      const inEastGate = zone === 7 && x <= b.minX && inEastGateOpening(z);
+      const inNorthGate = zone === 6 && z >= b.maxZ && inNorthGateOpening(x);
+      if (!inWestGate && !inEastGate && !inNorthGate) return true;
+    }
+  }
+
+  return false;
+}
+
+export function resolveTaigaLeapTrajectory(
+  startX: number,
+  startZ: number,
+  targetX: number,
+  targetZ: number,
+  ctx: ObstacleCheckContext,
+  constrainLanding: (prevX: number, prevZ: number, landX: number, landZ: number) => [number, number],
+): [number, number] {
+  const steps = 16;
+  let lastValidX = startX;
+  let lastValidZ = startZ;
+
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    const px = startX + (targetX - startX) * t;
+    const pz = startZ + (targetZ - startZ) * t;
+    if (pointHitsTallWall(px, pz, ctx)) {
+      break;
+    }
+    lastValidX = px;
+    lastValidZ = pz;
+  }
+
+  // Garante que não aterrisse dentro de um obstáculo baixo (empurra para a borda segura)
+  const [safeX, safeZ] = constrainLanding(
+    lastValidX,
+    lastValidZ,
+    lastValidX,
+    lastValidZ,
+  );
+  return [safeX, safeZ];
 }

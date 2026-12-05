@@ -120,17 +120,43 @@ import {
   createFrancisColossusMesh,
   createFrancisSkillVfx,
   createGrassTuftGeometry,
+  createMartinsSkillVfx,
   createMeleeEffectMesh,
   createNpcMesh,
   createOrbMesh,
   createPlayerTagSprite,
+  createTaigaEnemyStatusGroup,
+  createTaigaFireTrailMesh,
+  createTaigaSkillVfx,
   preloadAllNewHeroModels,
   preloadArianaModel,
   preloadBielModel,
   preloadElyModel,
   preloadFrancisModel,
   preloadMartinsModel,
+  preloadSlimeModel,
+  preloadTigreModel,
+  applySlimeSoftBodyPose,
 } from './models';
+import {
+  DEFAULT_TIGER_TAIL_PHYSICS_CONFIG,
+  TigerTailPhysicsConfig,
+  TigerTailPhysicsState,
+  createTigerTailPhysicsState,
+  resetTigerTailPhysicsState,
+  sanitizeTigerTailPhysicsConfig,
+} from './tigerTailPhysics';
+import {
+  SlimeBodyRegionId,
+  SlimeSoftBodyConfig,
+  SlimeSoftBodyGlobalParams,
+  SlimeSoftBodyState,
+  createDefaultSlimeSoftBodyConfig,
+  createSlimeSoftBodyState,
+  resetSlimeSoftBodyState,
+  sanitizeSlimeSoftBodyConfig,
+  stepSlimeSoftBodyPhysics,
+} from './slimeSoftBody';
 import {
   NPC_DEFINITIONS,
   NPC_INTERACT_RADIUS,
@@ -214,6 +240,7 @@ import {
   GameSavePayload,
   GroundDrop,
   HudSnapshot,
+  MartinsStrikeForm,
   NearbyChestHudInfo,
   NearbyCityNpcHudInfo,
   NearbyDoorHudInfo,
@@ -291,6 +318,7 @@ interface DyingEnemyEntry {
   duration: number;
   burstSpawned: boolean;
   impactSpawned: boolean;
+  slimeSoftBody?: SlimeSoftBodyState;
 }
 
 interface DyingHeroEntry {
@@ -373,6 +401,7 @@ interface SlimeMotionState {
   attackAnim: number;
   prevAttackTimer: number;
   splashSpawned: boolean;
+  softBody: SlimeSoftBodyState;
 }
 
 interface GolemMotionState {
@@ -484,6 +513,27 @@ interface PlayerMotionState {
   skillVariant: 'cast' | 'recast' | 'stepA' | 'stepB' | null;
   portalFoldTimer: number;
   footGlyphCooldown: number;
+  martinsCapoeiraStep: number | null;
+  martinsRodaKind: 'soco' | 'cotovelada' | 'joelhada' | 'chute' | 'final' | null;
+  martinsRodaStep: number;
+  martinsEmpoweredForm: MartinsStrikeForm | null;
+  taigaRoarWindupTimer: number;
+  taigaRoarWindupDuration: number;
+  taigaLeapTimer: number;
+  taigaLeapDuration: number;
+  taigaPredatorPhase: 'pursuit' | 'slashes' | 'bite' | null;
+  taigaPredatorTimer: number;
+  tigerSpeedNorm: number;
+  tigerAccel: number;
+  tigerStopSettle: number;
+  tigerTurnRate: number;
+  tigerStridePhase: number;
+  tigerVelX: number;
+  tigerVelZ: number;
+  tigerIdleAlertness: number;
+  tigerCombatAlertTimer: number;
+  tigerTailPhysics: TigerTailPhysicsState;
+  formTransitionTimer: number;
 }
 
 function createPlayerMotionState(x: number, z: number, yaw = 0): PlayerMotionState {
@@ -505,6 +555,27 @@ function createPlayerMotionState(x: number, z: number, yaw = 0): PlayerMotionSta
     skillVariant: null,
     portalFoldTimer: 0,
     footGlyphCooldown: 0,
+    martinsCapoeiraStep: null,
+    martinsRodaKind: null,
+    martinsRodaStep: 0,
+    martinsEmpoweredForm: null,
+    taigaRoarWindupTimer: 0,
+    taigaRoarWindupDuration: 0.42,
+    taigaLeapTimer: 0,
+    taigaLeapDuration: 0.32,
+    taigaPredatorPhase: null,
+    taigaPredatorTimer: 0,
+    tigerSpeedNorm: 0,
+    tigerAccel: 0,
+    tigerStopSettle: 0,
+    tigerTurnRate: 0,
+    tigerStridePhase: 0,
+    tigerVelX: 0,
+    tigerVelZ: 0,
+    tigerIdleAlertness: 0.15,
+    tigerCombatAlertTimer: 0,
+    tigerTailPhysics: createTigerTailPhysicsState(),
+    formTransitionTimer: 0,
   };
 }
 
@@ -680,6 +751,8 @@ export class BielSceneController {
   private bielAxiomMeshes = new Map<number, THREE.Group>();
   private bielTemporalAnchorMeshes = new Map<number, THREE.Group>();
   private enemyAnnotationBadges = new Map<number, THREE.Group>();
+  private taigaFireMeshes = new Map<number, THREE.Group>();
+  private taigaEnemyStatusBadges = new Map<number, THREE.Group>();
   private enemyPortalFoldTimers = new Map<number, number>();
   private devBielAnim: BielAnimationShowcaseId | null = null;
   private devBielAnimElapsed = 0;
@@ -693,6 +766,11 @@ export class BielSceneController {
   private devColossusMotion: PlayerMotionState = createPlayerMotionState(0, 0);
   private colossusLinkBeams = new Map<string, THREE.Group>();
   private colossusAwakenTimers = new Map<string, number>();
+  private tigerTailPhysicsConfig: TigerTailPhysicsConfig = {
+    ...DEFAULT_TIGER_TAIL_PHYSICS_CONFIG,
+  };
+  private slimeSoftBodyConfig: SlimeSoftBodyConfig =
+    createDefaultSlimeSoftBodyConfig();
   private cameraShakeTimer = 0;
   private cameraShakeAmp = 0;
   private vfxEngine!: VfxEngine;
@@ -710,6 +788,7 @@ export class BielSceneController {
   private virtualAttackHeld = false;
   private rotatedLandscape = false;
   private lastHudSync = 0;
+  private lastMartinsAimSend = 0;
   private elapsed = 0;
   private lastTime = performance.now();
   private grassWindUniform = { value: 0 };
@@ -857,6 +936,7 @@ export class BielSceneController {
     void preloadMartinsModel();
     void preloadElyModel();
     void preloadFrancisModel();
+    void preloadSlimeModel();
     void preloadAllNewHeroModels();
     this.playerRig = createCharacterMesh('biel', this.shadowTex);
     this.playerRig.group.position.set(this.world.biel.x, 0, this.world.biel.z);
@@ -1001,6 +1081,11 @@ export class BielSceneController {
     }
     this.bielTemporalAnchorMeshes.clear();
     this.enemyAnnotationBadges.clear();
+    for (const tf of this.taigaFireMeshes.values()) {
+      this.combatGroup.remove(tf);
+    }
+    this.taigaFireMeshes.clear();
+    this.taigaEnemyStatusBadges.clear();
     this.enemyPortalFoldTimers.clear();
     this.devBielAnim = null;
     this.clearDevBielShowcaseProps();
@@ -1351,6 +1436,7 @@ export class BielSceneController {
               me.character,
               'bolaDeFogo',
               francisColossusActive,
+              Boolean(me.taigaTigerForm),
             ).cooldown * cdrScale
           ).toFixed(1),
         ),
@@ -1360,6 +1446,7 @@ export class BielSceneController {
               me.character,
               'estacaDeGelo',
               francisColossusActive,
+              Boolean(me.taigaTigerForm),
             ).cooldown * cdrScale
           ).toFixed(1),
         ),
@@ -1369,11 +1456,19 @@ export class BielSceneController {
               me.character,
               'laminaDeAgua',
               francisColossusActive,
+              Boolean(me.taigaTigerForm),
             ).cooldown * cdrScale
           ).toFixed(1),
         ),
         chuvaDePedras: Number(
-          (getHeroSkillMeta(me.character, 'chuvaDePedras').cooldown * cdrScale).toFixed(1),
+          (
+            getEffectiveHeroSkillMeta(
+              me.character,
+              'chuvaDePedras',
+              francisColossusActive,
+              Boolean(me.taigaTigerForm),
+            ).cooldown * cdrScale
+          ).toFixed(1),
         ),
       },
       bielSkillRecast: me.bielSkillRecast,
@@ -1396,6 +1491,25 @@ export class BielSceneController {
             timer: Number(Math.max(0, me.francisColossus.timer).toFixed(1)),
           }
         : null,
+      martinsCadenceStacks: me.martinsCadenceStacks ?? 0,
+      martinsCadenceTimer: Number((me.martinsCadenceTimer ?? 0).toFixed(1)),
+      martinsLastStrikeForm: me.martinsLastStrikeForm ?? 'soco',
+      martinsStepReachBuffTimer: Number((me.martinsStepReachBuffTimer ?? 0).toFixed(1)),
+      martinsGuardTimer: Number((me.martinsGuardTimer ?? 0).toFixed(1)),
+      martinsGuardBlocked: Boolean(me.martinsGuardBlocked),
+      martinsGuardCounterTimer: Number((me.martinsGuardCounterTimer ?? 0).toFixed(1)),
+      martinsCapoeiraStep: me.martinsCapoeiraStep ?? 0,
+      martinsUltTimer: Number((me.martinsUltTimer ?? 0).toFixed(1)),
+      martinsUltEmpowered: Boolean(me.martinsUltEmpowered),
+      taigaEssence: Math.floor((me.taigaEssence ?? 0) + 1e-6),
+      taigaTigerForm: Boolean(me.taigaTigerForm),
+      taigaQRecastTimer: Number((me.taigaQRecastTimer ?? 0).toFixed(1)),
+      taigaGuardTimer: Number((me.taigaGuardTimer ?? 0).toFixed(1)),
+      taigaGuardShield: Math.ceil(me.taigaGuardShield ?? 0),
+      taigaGuardStoredEnergy: Math.round(me.taigaGuardStoredEnergy ?? 0),
+      taigaRoarWindupTimer: Number((me.taigaRoarWindupTimer ?? 0).toFixed(1)),
+      taigaPredatorHasteTimer: Number((me.taigaPredatorHasteTimer ?? 0).toFixed(1)),
+      taigaPredatorExecActive: Boolean(me.taigaPredatorExecActive),
       quests: sanitizeQuestMap(me.quests),
       nearNpc: (() => {
         if (me.inSewer) return null;
@@ -3795,6 +3909,12 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
       pvaDebug,
       devBielAnim: this.mode === 'devtest' ? this.devBielAnim : null,
       devFrancisAnim: this.mode === 'devtest' ? this.devFrancisAnim : null,
+      devTigerTailPhysics:
+        this.mode === 'devtest' ? { ...this.tigerTailPhysicsConfig } : undefined,
+      devSlimeSoftBodyConfig:
+        this.mode === 'devtest'
+          ? sanitizeSlimeSoftBodyConfig(this.slimeSoftBodyConfig)
+          : undefined,
     });
   }
 
@@ -4081,10 +4201,13 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
       if (!me) return false;
       const colossusActive =
         me.character === 'francis' && Boolean(me.francisColossus?.active);
+      const taigaTiger =
+        me.character === 'taiga' && Boolean(me.taigaTigerForm);
       const skillMeta = getEffectiveHeroSkillMeta(
         me.character,
         skill,
         colossusActive,
+        taigaTiger,
       );
       const unlocked = sanitizeUnlockedSkills(me.unlockedSkills);
       const equipped = sanitizeEquippedSkills(me.equippedSkills, unlocked);
@@ -4115,7 +4238,16 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
             (skill === 'laminaDeAgua' && recast!.temporalActive))) ||
         (me.character === 'francis' &&
           Boolean(recast?.francisColossusActive) &&
-          skill === 'chuvaDePedras');
+          skill === 'chuvaDePedras') ||
+        (me.character === 'martins' &&
+          Boolean(recast) &&
+          ((skill === 'bolaDeFogo' && (recast!.martinsCapoeiraStep ?? 0) > 0) ||
+            (skill === 'estacaDeGelo' && Boolean(recast!.martinsGuardCounterReady)))) ||
+        (me.character === 'taiga' &&
+          Boolean(recast) &&
+          !recast!.taigaTigerForm &&
+          ((skill === 'bolaDeFogo' && Boolean(recast!.taigaQRecastActive)) ||
+            (skill === 'estacaDeGelo' && Boolean(recast!.taigaGuardActive))));
       if (cd > 0 && !canRecast) {
         this.callbacks.onNotification(
           `${skillMeta.name} em recarga (${cd.toFixed(1)}s).`,
@@ -4130,10 +4262,14 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
     const colossusActive =
       this.world.biel.character === 'francis' &&
       Boolean(this.world.biel.francisColossus?.active);
+    const taigaTiger =
+      this.world.biel.character === 'taiga' &&
+      Boolean(this.world.biel.taigaTigerForm);
     const skillMeta = getEffectiveHeroSkillMeta(
       this.world.biel.character,
       skill,
       colossusActive,
+      taigaTiger,
     );
     const unlocked = sanitizeUnlockedSkills(this.world.biel.unlockedSkills);
     const equipped = sanitizeEquippedSkills(this.world.biel.equippedSkills, unlocked);
@@ -4576,6 +4712,122 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
       `Personagem alterado para ${profile.name}.`,
       'info',
     );
+  }
+
+  public switchDevCharacterForm(formId: string): void {
+    if (this.mode !== 'devtest') return;
+    if (!this.world.switchDevCharacterForm(formId)) return;
+
+    const formMeta = this.world.getActiveCharacterFormMeta();
+    const isTiger =
+      this.world.biel.character === 'taiga' && Boolean(this.world.biel.taigaTigerForm);
+
+    if (isTiger) {
+      void preloadTigreModel();
+    }
+
+    resetTigerTailPhysicsState(this.localPlayerMotion.tigerTailPhysics);
+    this.localPlayerMotion.tigerVelX = 0;
+    this.localPlayerMotion.tigerVelZ = 0;
+    this.localPlayerMotion.tigerSpeedNorm = 0;
+    this.localPlayerMotion.tigerAccel = 0;
+    this.localPlayerMotion.tigerStopSettle = 0;
+    this.localPlayerMotion.attackAnim = 0;
+    this.localPlayerMotion.skillAnimTimer = 0;
+    this.localPlayerMotion.skillAnimKind = null;
+    this.localPlayerMotion.taigaLeapTimer = 0;
+    this.localPlayerMotion.taigaRoarWindupTimer = 0;
+    this.localPlayerMotion.taigaPredatorPhase = null;
+    this.localPlayerMotion.taigaPredatorTimer = 0;
+    this.localPlayerMotion.formTransitionTimer = 0.26;
+
+    // Preserva exatamente posição e rotação e aplica transição visual limpa sem duplicar malhas
+    const pos = this.playerRig.group.position;
+    if (this.playerRig.mixamoHeroParts?.loaded) {
+      applyMixamoHeroCombatAnimation(
+        this.playerRig.mixamoHeroParts,
+        this.world.biel.character,
+        {
+          elapsed: this.elapsed,
+          walkPhase: this.localPlayerMotion.walkPhase,
+          runBlend: this.localPlayerMotion.speedFactor,
+          turnLean: this.localPlayerMotion.turnLean,
+          boxerIdlePulse: Math.sin(this.elapsed * 3.8),
+          attackProgress: null,
+          comboStep: 0,
+          taigaTigerForm: isTiger,
+        },
+      );
+    }
+
+    soundEngine.unlock();
+    if (isTiger) {
+      soundEngine.playTaigaTransform();
+      this.vfxEngine.emitShockwave(pos.x, pos.z, 0xf59e0b, 2.8, 0.36);
+      this.spawnBurst(pos.x, 0.9, pos.z, 0xfbbf24, 22);
+    } else {
+      this.vfxEngine.emitShockwave(pos.x, pos.z, 0x34d399, 2.4, 0.32);
+      this.spawnBurst(pos.x, 1.0, pos.z, 0x34d399, 18);
+    }
+
+    this.syncEntities(0);
+    this.emitHud(this.world.getHudSnapshot());
+    this.callbacks.onNotification(
+      `Forma alterada para ${formMeta.label}.`,
+      'info',
+    );
+  }
+
+  public setTigerTailPhysicsConfig(partial: Partial<TigerTailPhysicsConfig>): void {
+    if (this.mode !== 'devtest') return;
+    this.tigerTailPhysicsConfig = sanitizeTigerTailPhysicsConfig({
+      ...this.tigerTailPhysicsConfig,
+      ...partial,
+    });
+    this.emitHud(this.world.getHudSnapshot());
+  }
+
+  public resetTigerTailPhysicsConfig(): void {
+    if (this.mode !== 'devtest') return;
+    this.tigerTailPhysicsConfig = { ...DEFAULT_TIGER_TAIL_PHYSICS_CONFIG };
+    resetTigerTailPhysicsState(this.localPlayerMotion.tigerTailPhysics);
+    this.emitHud(this.world.getHudSnapshot());
+  }
+
+  public setSlimeSoftBodyConfig(partial: {
+    global?: Partial<SlimeSoftBodyGlobalParams>;
+    regions?: Partial<
+      Record<SlimeBodyRegionId, Partial<SlimeSoftBodyGlobalParams>>
+    >;
+  }): void {
+    if (this.mode !== 'devtest') return;
+    const cur = this.slimeSoftBodyConfig;
+    const nextRegions = { ...cur.regions };
+    if (partial.regions) {
+      for (const regionKey of Object.keys(partial.regions) as SlimeBodyRegionId[]) {
+        const regPatch = partial.regions[regionKey];
+        if (regPatch) {
+          nextRegions[regionKey] = {
+            ...cur.regions[regionKey],
+            ...regPatch,
+          };
+        }
+      }
+    }
+    this.slimeSoftBodyConfig = sanitizeSlimeSoftBodyConfig({
+      global: partial.global ? { ...cur.global, ...partial.global } : cur.global,
+      regions: nextRegions,
+    });
+    this.emitHud(this.world.getHudSnapshot());
+  }
+
+  public resetSlimeSoftBodyConfig(): void {
+    if (this.mode !== 'devtest') return;
+    this.slimeSoftBodyConfig = createDefaultSlimeSoftBodyConfig();
+    for (const st of this.slimeStates.values()) {
+      resetSlimeSoftBodyState(st.softBody);
+    }
+    this.emitHud(this.world.getHudSnapshot());
   }
 
   private clearDevBielShowcaseProps(): void {
@@ -6691,14 +6943,37 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
     for (const ev of events) {
       switch (ev.type) {
         case 'BasicAttack': {
+          const isTaigaTiger =
+            ev.character === 'taiga' &&
+            (isMine(ev.playerId)
+              ? Boolean(
+                  this.mode === 'crossplay'
+                    ? this.remoteState?.players.find(
+                        (p) => p.id === this.remoteLocalPlayerId,
+                      )?.taigaTigerForm
+                    : this.world.biel.taigaTigerForm,
+                )
+              : Boolean(
+                  ev.playerId &&
+                    this.remoteState?.players.find((p) => p.id === ev.playerId)
+                      ?.taigaTigerForm,
+                ));
           if (isMine(ev.playerId)) {
-            soundEngine.playAttack(ev.character, ev.comboStep ?? 1);
+            soundEngine.playAttack(ev.character, ev.comboStep ?? 1, isTaigaTiger);
+            this.localPlayerMotion.martinsEmpoweredForm = null;
             this.triggerPlayerAttackAnim(this.localPlayerMotion, ev.character);
+            if (ev.character === 'martins' && ev.comboStep) {
+              this.localPlayerMotion.comboStep = (ev.comboStep - 1) % 3;
+            }
             this.localPlayerMotion.attackLocked = true;
           } else if (ev.playerId) {
             const remoteEntry = this.remotePlayerRigs.get(ev.playerId);
             if (remoteEntry) {
+              remoteEntry.motion.martinsEmpoweredForm = null;
               this.triggerPlayerAttackAnim(remoteEntry.motion, ev.character);
+              if (ev.character === 'martins' && ev.comboStep) {
+                remoteEntry.motion.comboStep = (ev.comboStep - 1) % 3;
+              }
               remoteEntry.motion.attackLocked = true;
             }
           }
@@ -6707,6 +6982,10 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
             const hz = ev.z + Math.cos(ev.yaw) * 1.45;
             this.spawnBurst(hx, 0.72, hz, 0x78716c, 8);
             this.spawnBurst(hx, 0.78, hz, 0xfbbf24, 4);
+          } else if (ev.character === 'taiga' && Boolean(ev.inSewer) === Boolean(this.activeSewer)) {
+            const hx = ev.x + Math.sin(ev.yaw) * 1.35;
+            const hz = ev.z + Math.cos(ev.yaw) * 1.35;
+            this.spawnBurst(hx, 0.9, hz, isTaigaTiger ? 0xfbbf24 : 0xf97316, isTaigaTiger ? 7 : 9);
           }
           break;
         }
@@ -6934,26 +7213,77 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
                       ?.francisColossus?.active,
                 ));
 
+          const isTaigaTigerCast =
+            ev.character === 'taiga' &&
+            (isMine(ev.playerId)
+              ? Boolean(
+                  this.mode === 'crossplay'
+                    ? this.remoteState?.players.find(
+                        (p) => p.id === this.remoteLocalPlayerId,
+                      )?.taigaTigerForm
+                    : this.world.biel.taigaTigerForm,
+                )
+              : Boolean(
+                  ev.playerId &&
+                    this.remoteState?.players.find((p) => p.id === ev.playerId)
+                      ?.taigaTigerForm,
+                ));
+
           if (isMine(ev.playerId)) {
             if (!isFrancisColossusSkill) {
-              soundEngine.playBielSkill(ev.skill, ev.character);
-              this.triggerBielSkillAnim(
-                this.localPlayerMotion,
-                ev.skill,
-                ev.variant ?? null,
-              );
+              const skipGenericAudio =
+                (ev.character === 'martins' &&
+                  (ev.skill === 'bolaDeFogo' ||
+                    (ev.skill === 'estacaDeGelo' && ev.variant === 'recast'))) ||
+                (ev.character === 'taiga' &&
+                  (ev.skill === 'bolaDeFogo' ||
+                    (ev.skill === 'estacaDeGelo' && (isTaigaTigerCast || ev.variant === 'recast')) ||
+                    (ev.skill === 'chuvaDePedras')));
+              if (!skipGenericAudio) {
+                soundEngine.playBielSkill(ev.skill, ev.character, isTaigaTigerCast);
+              }
+              if (ev.character !== 'martins' || ev.skill !== 'bolaDeFogo') {
+                this.triggerBielSkillAnim(
+                  this.localPlayerMotion,
+                  ev.skill,
+                  ev.variant ?? null,
+                );
+              }
+              if (isTaigaTigerCast && ev.skill === 'chuvaDePedras') {
+                this.localPlayerMotion.taigaPredatorPhase = 'pursuit';
+                this.localPlayerMotion.taigaPredatorTimer = 0.45;
+              }
             }
           } else if (ev.playerId) {
             const remoteEntry = this.remotePlayerRigs.get(ev.playerId);
             if (remoteEntry && !isFrancisColossusSkill) {
-              this.triggerBielSkillAnim(
-                remoteEntry.motion,
-                ev.skill,
-                ev.variant ?? null,
-              );
+              if (ev.character !== 'martins' || ev.skill !== 'bolaDeFogo') {
+                this.triggerBielSkillAnim(
+                  remoteEntry.motion,
+                  ev.skill,
+                  ev.variant ?? null,
+                );
+              }
+              if (isTaigaTigerCast && ev.skill === 'chuvaDePedras') {
+                remoteEntry.motion.taigaPredatorPhase = 'pursuit';
+                remoteEntry.motion.taigaPredatorTimer = 0.45;
+              }
             }
           }
           if (Boolean(ev.inSewer) === Boolean(this.activeSewer)) {
+            if (ev.character === 'taiga' && !isTaigaTigerCast && ev.skill === 'estacaDeGelo' && ev.variant === 'cast') {
+              const guardFx = createTaigaSkillVfx('guardianCast', 1.6);
+              guardFx.position.set(ev.x, 0, ev.z);
+              this.combatGroup.add(guardFx);
+              this.meleeVfx.push({
+                group: guardFx,
+                life: 0.38,
+                maxLife: 0.38,
+                startScale: 0.72,
+                endScale: 1.15,
+              });
+              this.vfxEngine.emitShockwave(ev.x, ev.z, 0xfde047, 2.4, 0.35);
+            }
             const isBielHero = ev.character === 'biel';
             if (isBielHero && ev.skill === 'estacaDeGelo') {
               const sliceKind =
@@ -6982,13 +7312,17 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
                   : ev.skill === 'laminaDeAgua'
                     ? 0xf59e0b
                     : 0xa855f7
-              : ev.skill === 'bolaDeFogo'
-                ? 0xf97316
-                : ev.skill === 'estacaDeGelo'
-                  ? 0x38bdf8
-                  : ev.skill === 'laminaDeAgua'
-                    ? 0x2dd4bf
-                    : 0xf59e0b;
+              : ev.character === 'martins'
+                ? ev.skill === 'laminaDeAgua'
+                  ? 0xfef3c7
+                  : 0xf59e0b
+                : ev.skill === 'bolaDeFogo'
+                  ? 0xf97316
+                  : ev.skill === 'estacaDeGelo'
+                    ? 0x38bdf8
+                    : ev.skill === 'laminaDeAgua'
+                      ? 0x2dd4bf
+                      : 0xf59e0b;
             this.vfxEngine.emitShockwave(ev.x, ev.z, castColor, 2.1, 0.32);
             this.vfxEngine.emitDirectionalBurst(
               ev.x,
@@ -7004,7 +7338,8 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
             if (
               ev.skill === 'chuvaDePedras' &&
               !isBielHero &&
-              ev.character !== 'francis'
+              ev.character !== 'francis' &&
+              ev.character !== 'martins'
             ) {
               const dur = ev.duration ?? 1.45;
               const circle = createBielSkillVfx('stoneRainCircle', ev.radius ?? 4.4);
@@ -7256,6 +7591,290 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
             this.vfxEngine.emitShockwave(ev.toX, ev.toZ, 0xfbbf24, 2.6, 0.38);
             this.spawnBurst(ev.fromX, 1.2, ev.fromZ, color, 20);
             this.spawnBurst(ev.toX, 1.0, ev.toZ, 0xfbbf24, 16);
+          }
+          break;
+        }
+        case 'MartinsEmpoweredHit': {
+          const st = isMine(ev.playerId)
+            ? this.localPlayerMotion
+            : ev.playerId
+              ? this.remotePlayerRigs.get(ev.playerId)?.motion
+              : undefined;
+          if (st) {
+            st.martinsEmpoweredForm = ev.form;
+            st.attackDuration = 0.42;
+            st.attackAnim = 0.42;
+          }
+          if (isMine(ev.playerId)) {
+            soundEngine.playMartinsStrike('empowered', ev.form);
+            this.cameraShakeTimer = 0.14;
+            this.cameraShakeAmp = 0.09;
+          }
+          if (Boolean(ev.inSewer) === Boolean(this.activeSewer)) {
+            const vfx = createMartinsSkillVfx('empoweredHit', 2.4);
+            vfx.position.set(ev.x, 0, ev.z);
+            vfx.rotation.y = ev.yaw;
+            this.combatGroup.add(vfx);
+            this.meleeVfx.push({
+              group: vfx,
+              life: 0.38,
+              maxLife: 0.38,
+              startScale: 0.55,
+              endScale: 1.25,
+            });
+            this.vfxEngine.emitShockwave(ev.x, ev.z, 0xfbbf24, 2.8, 0.34);
+            this.spawnBurst(ev.x, 1.05, ev.z, 0xfef08a, 18);
+            if (ev.heal > 0) {
+              this.spawnBurst(ev.x, 1.35, ev.z, 0x34d399, 10);
+            }
+          }
+          break;
+        }
+        case 'MartinsCapoeiraStrike': {
+          const st = isMine(ev.playerId)
+            ? this.localPlayerMotion
+            : ev.playerId
+              ? this.remotePlayerRigs.get(ev.playerId)?.motion
+              : undefined;
+          if (st) {
+            st.martinsCapoeiraStep = ev.step;
+            const dur = ev.step === 1 ? 0.32 : ev.step === 2 ? 0.4 : 0.46;
+            st.skillAnimKind = 'bolaDeFogo';
+            st.skillVariant = ev.accelerated ? 'recast' : 'cast';
+            st.skillAnimDuration = dur;
+            st.skillAnimTimer = dur;
+            st.attackAnim = 0;
+          }
+          if (isMine(ev.playerId)) {
+            soundEngine.playMartinsStrike(
+              ev.step === 1 ? 'soco' : ev.step === 2 ? 'cotovelada' : 'chute',
+            );
+            if (ev.step === 3) {
+              this.cameraShakeTimer = 0.15;
+              this.cameraShakeAmp = 0.1;
+            }
+          }
+          if (Boolean(ev.inSewer) === Boolean(this.activeSewer)) {
+            const kind =
+              ev.step === 1
+                ? 'capoeiraPunch'
+                : ev.step === 2
+                  ? 'capoeiraElbow'
+                  : 'capoeiraKick';
+            const vfx = createMartinsSkillVfx(kind, ev.radius);
+            vfx.position.set(ev.x, 0, ev.z);
+            vfx.rotation.y = ev.yaw;
+            this.combatGroup.add(vfx);
+            this.meleeVfx.push({
+              group: vfx,
+              life: 0.36,
+              maxLife: 0.36,
+              startScale: 0.6,
+              endScale: 1.15,
+            });
+            this.vfxEngine.emitDirectionalBurst(
+              ev.x,
+              1.05,
+              ev.z,
+              ev.yaw,
+              ev.step === 3 ? 0x10b981 : 0xfbbf24,
+              ev.step === 3 ? 16 : 10,
+              0.8,
+              6.0,
+            );
+            if (ev.step === 3) {
+              this.vfxEngine.emitShockwave(ev.x, ev.z, 0xfbbf24, ev.radius, 0.34);
+            }
+          }
+          break;
+        }
+        case 'MartinsGuardBlock': {
+          if (isMine(ev.playerId)) {
+            soundEngine.playMartinsGuardBlock();
+            this.callbacks.onNotification(
+              'Golpe bloqueado! Reative W para Contra-atacar!',
+              'gold',
+            );
+          }
+          if (Boolean(ev.inSewer) === Boolean(this.activeSewer)) {
+            const vfx = createMartinsSkillVfx('guardBlock', 1.8);
+            vfx.position.set(ev.x, 0, ev.z);
+            vfx.rotation.y = ev.yaw;
+            this.combatGroup.add(vfx);
+            this.meleeVfx.push({
+              group: vfx,
+              life: 0.3,
+              maxLife: 0.3,
+              startScale: 0.7,
+              endScale: 1.15,
+            });
+            this.spawnBurst(
+              ev.x + Math.sin(ev.yaw) * 0.9,
+              1.1,
+              ev.z + Math.cos(ev.yaw) * 0.9,
+              0xfef08a,
+              14,
+            );
+          }
+          break;
+        }
+        case 'MartinsGuardCounter': {
+          const st = isMine(ev.playerId)
+            ? this.localPlayerMotion
+            : ev.playerId
+              ? this.remotePlayerRigs.get(ev.playerId)?.motion
+              : undefined;
+          if (st) {
+            st.skillAnimKind = 'estacaDeGelo';
+            st.skillVariant = 'recast';
+            st.skillAnimDuration = 0.48;
+            st.skillAnimTimer = 0.48;
+            st.attackAnim = 0;
+          }
+          if (isMine(ev.playerId)) {
+            soundEngine.playMartinsStrike('counter');
+            this.cameraShakeTimer = 0.16;
+            this.cameraShakeAmp = 0.11;
+          }
+          if (Boolean(ev.inSewer) === Boolean(this.activeSewer)) {
+            const vfx = createMartinsSkillVfx('guardCounter', ev.radius);
+            vfx.position.set(ev.x, 0, ev.z);
+            vfx.rotation.y = ev.yaw;
+            this.combatGroup.add(vfx);
+            this.meleeVfx.push({
+              group: vfx,
+              life: 0.38,
+              maxLife: 0.38,
+              startScale: 0.55,
+              endScale: 1.18,
+            });
+            this.vfxEngine.emitShockwave(ev.x, ev.z, 0xf97316, ev.radius * 1.1, 0.34);
+            this.vfxEngine.emitDirectionalBurst(ev.x, 0.95, ev.z, ev.yaw, 0xfef08a, 18, 0.9, 6.8);
+          }
+          break;
+        }
+        case 'MartinsWorldStep': {
+          const st = isMine(ev.playerId)
+            ? this.localPlayerMotion
+            : ev.playerId
+              ? this.remotePlayerRigs.get(ev.playerId)?.motion
+              : undefined;
+          if (st) {
+            st.skillAnimKind = 'laminaDeAgua';
+            st.skillVariant = 'cast';
+            st.skillAnimDuration = 0.46;
+            st.skillAnimTimer = 0.46;
+            st.attackAnim = 0;
+          }
+          if (isMine(ev.playerId)) {
+            soundEngine.playMartinsWorldStep();
+          }
+          if (Boolean(ev.inSewer) === Boolean(this.activeSewer)) {
+            const flashFrom = createMartinsSkillVfx('worldStepFlash', 1.8);
+            flashFrom.position.set(ev.fromX, 0, ev.fromZ);
+            this.combatGroup.add(flashFrom);
+            this.meleeVfx.push({
+              group: flashFrom,
+              life: 0.34,
+              maxLife: 0.34,
+              startScale: 0.85,
+              endScale: 1.2,
+            });
+            const flashTo = createMartinsSkillVfx('worldStepFlash', 2.0);
+            flashTo.position.set(ev.toX, 0, ev.toZ);
+            this.combatGroup.add(flashTo);
+            this.meleeVfx.push({
+              group: flashTo,
+              life: 0.36,
+              maxLife: 0.36,
+              startScale: 0.7,
+              endScale: 1.25,
+            });
+            const wave = createMartinsSkillVfx('worldStepWave', ev.waveRadius);
+            wave.position.set(ev.toX, 0, ev.toZ);
+            this.combatGroup.add(wave);
+            this.meleeVfx.push({
+              group: wave,
+              life: 0.42,
+              maxLife: 0.42,
+              startScale: 0.35,
+              endScale: 1.12,
+            });
+            this.vfxEngine.emitShockwave(ev.toX, ev.toZ, 0xfef3c7, ev.waveRadius * 1.1, 0.36);
+            this.spawnBurst(ev.fromX, 1.0, ev.fromZ, 0xfef08a, 14);
+            this.spawnBurst(ev.toX, 1.0, ev.toZ, ev.rangeBuffed ? 0x10b981 : 0xfbbf24, 20);
+          }
+          break;
+        }
+        case 'MartinsRodaStep': {
+          const st = isMine(ev.playerId)
+            ? this.localPlayerMotion
+            : ev.playerId
+              ? this.remotePlayerRigs.get(ev.playerId)?.motion
+              : undefined;
+          if (st) {
+            st.martinsRodaKind = ev.kind;
+            st.martinsRodaStep = ev.step;
+            const dur = ev.kind === 'final' ? 0.46 : 0.24;
+            st.skillAnimKind = 'chuvaDePedras';
+            st.skillVariant = ev.empowered ? 'recast' : 'cast';
+            st.skillAnimDuration = dur;
+            st.skillAnimTimer = dur;
+            st.attackAnim = 0;
+          }
+          if (isMine(ev.playerId)) {
+            soundEngine.playMartinsRodaStep(ev.kind, ev.empowered);
+            if (ev.kind === 'final') {
+              this.cameraShakeTimer = 0.22;
+              this.cameraShakeAmp = ev.empowered ? 0.16 : 0.12;
+            }
+          }
+          if (Boolean(ev.inSewer) === Boolean(this.activeSewer)) {
+            const vfx = createMartinsSkillVfx(
+              ev.kind === 'final' ? 'rodaFinal' : 'rodaStep',
+              ev.radius,
+            );
+            vfx.position.set(ev.x, 0, ev.z);
+            vfx.rotation.y = ev.yaw;
+            this.combatGroup.add(vfx);
+            this.meleeVfx.push({
+              group: vfx,
+              life: ev.kind === 'final' ? 0.44 : 0.24,
+              maxLife: ev.kind === 'final' ? 0.44 : 0.24,
+              startScale: ev.kind === 'final' ? 0.45 : 0.7,
+              endScale: 1.15,
+            });
+            if (ev.kind === 'final') {
+              this.vfxEngine.emitShockwave(ev.x, ev.z, 0xfbbf24, ev.radius * 1.15, 0.42);
+              this.vfxEngine.emitRisingSpiral(ev.x, 0.2, ev.z, 0xfef08a, 18, 1.2);
+              this.spawnBurst(ev.x, 0.9, ev.z, 0xfbbf24, 24);
+            } else {
+              this.vfxEngine.emitDirectionalBurst(ev.x, 1.0, ev.z, ev.yaw, 0xfbbf24, 8, 0.6, 5.5);
+            }
+          }
+          break;
+        }
+        case 'MartinsRodaInterrupted': {
+          const st = isMine(ev.playerId)
+            ? this.localPlayerMotion
+            : ev.playerId
+              ? this.remotePlayerRigs.get(ev.playerId)?.motion
+              : undefined;
+          if (st) {
+            st.skillAnimTimer = 0;
+            st.skillAnimKind = null;
+            st.martinsRodaKind = null;
+          }
+          if (isMine(ev.playerId)) {
+            soundEngine.playHurt();
+            this.callbacks.onNotification(
+              'Roda de Combate interrompida por controle!',
+              'warn',
+            );
+          }
+          if (Boolean(ev.inSewer) === Boolean(this.activeSewer)) {
+            this.vfxEngine.emitShockwave(ev.x, ev.z, 0xf43f5e, 2.8, 0.34);
+            this.spawnBurst(ev.x, 1.0, ev.z, 0xf43f5e, 16);
           }
           break;
         }
@@ -7753,6 +8372,375 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
             }
           }
           break;
+        case 'TaigaTransformed': {
+          if (isMine(ev.playerId)) {
+            soundEngine.playTaigaTransform();
+            this.cameraShakeTimer = 0.28;
+            this.cameraShakeAmp = 0.16;
+            this.callbacks.onNotification(
+              'Instinto da Divindade: Taiga assumiu a Forma de Tigresa Sobrenatural!',
+              'gold',
+            );
+          }
+          if (Boolean(ev.inSewer) === Boolean(this.activeSewer)) {
+            const fx = createTaigaSkillVfx('transformed', 3.4);
+            fx.position.set(ev.x, 0, ev.z);
+            this.combatGroup.add(fx);
+            this.meleeVfx.push({
+              group: fx,
+              life: 0.6,
+              maxLife: 0.6,
+              startScale: 0.55,
+              endScale: 1.25,
+            });
+            this.vfxEngine.emitShockwave(ev.x, ev.z, 0xfbbf24, 4.4, 0.48);
+            this.vfxEngine.emitRisingSpiral(ev.x, 0.3, ev.z, 0xf97316, 26, 1.5);
+            this.spawnBurst(ev.x, 1.2, ev.z, 0xfef08a, 28);
+          }
+          break;
+        }
+        case 'TaigaIncandescentSlash': {
+          if (isMine(ev.playerId)) {
+            soundEngine.playBielSkill('bolaDeFogo', 'taiga', false);
+            if ((ev.doubleHitCount ?? 0) > 0) {
+              this.cameraShakeTimer = 0.14;
+              this.cameraShakeAmp = 0.08;
+            }
+          }
+          if (Boolean(ev.inSewer) === Boolean(this.activeSewer)) {
+            const fx = createTaigaSkillVfx(ev.step === 2 ? 'slash2' : 'slash1', ev.radius);
+            fx.position.set(ev.x, 0, ev.z);
+            fx.rotation.y = ev.yaw;
+            this.combatGroup.add(fx);
+            this.meleeVfx.push({
+              group: fx,
+              life: 0.38,
+              maxLife: 0.38,
+              startScale: 0.58,
+              endScale: 1.12,
+            });
+            this.vfxEngine.emitShockwave(ev.x, ev.z, ev.step === 2 ? 0xf97316 : 0xfbbf24, ev.radius * 1.05, 0.34);
+            this.spawnBurst(ev.x, 0.95, ev.z, 0xf97316, 16);
+          }
+          break;
+        }
+        case 'TaigaGuardianBlast': {
+          if (isMine(ev.playerId)) {
+            soundEngine.playTaigaGuardianBlast();
+            this.cameraShakeTimer = 0.16;
+            this.cameraShakeAmp = 0.1;
+          }
+          if (Boolean(ev.inSewer) === Boolean(this.activeSewer)) {
+            const fx = createTaigaSkillVfx('guardianBlast', ev.radius);
+            fx.position.set(ev.x, 0, ev.z);
+            this.combatGroup.add(fx);
+            this.meleeVfx.push({
+              group: fx,
+              life: 0.42,
+              maxLife: 0.42,
+              startScale: 0.42,
+              endScale: 1.15,
+            });
+            this.vfxEngine.emitShockwave(ev.x, ev.z, 0xfde047, ev.radius * 1.1, 0.36);
+            this.spawnBurst(ev.x, 1.0, ev.z, 0xfbbf24, 20 + Math.min(12, Math.floor(ev.storedEnergy / 8)));
+          }
+          break;
+        }
+        case 'TaigaFlameDash': {
+          if (Boolean(ev.inSewer) === Boolean(this.activeSewer)) {
+            const fx = createTaigaSkillVfx('flameDash', 1.7);
+            fx.position.set(ev.toX, 0, ev.toZ);
+            this.combatGroup.add(fx);
+            this.meleeVfx.push({
+              group: fx,
+              life: 0.32,
+              maxLife: 0.32,
+              startScale: 0.7,
+              endScale: 1.18,
+            });
+            this.vfxEngine.emitDirectionalBurst(ev.toX, 0.85, ev.toZ, ev.yaw, 0xf97316, 14, 0.8, 5.5);
+          }
+          break;
+        }
+        case 'TaigaCelestialJudgement': {
+          if (isMine(ev.playerId)) {
+            soundEngine.playBielSkill('chuvaDePedras', 'taiga', false);
+            this.cameraShakeTimer = 0.24;
+            this.cameraShakeAmp = 0.15;
+          }
+          if (Boolean(ev.inSewer) === Boolean(this.activeSewer)) {
+            const fx = createTaigaSkillVfx('celestialJudgement', ev.radius);
+            fx.position.set(ev.x, 0, ev.z);
+            this.combatGroup.add(fx);
+            this.meleeVfx.push({
+              group: fx,
+              life: 0.48,
+              maxLife: 0.48,
+              startScale: 0.48,
+              endScale: 1.16,
+            });
+            this.vfxEngine.emitShockwave(ev.x, ev.z, 0xfef08a, ev.radius * 1.14, 0.42);
+            this.vfxEngine.emitBurst(ev.x, 1.0, ev.z, 0xf97316, 26, {
+              speed: 5.2,
+              upward: 4.0,
+              withPuff: true,
+            });
+          }
+          break;
+        }
+        case 'TaigaTigerClaw': {
+          const st = isMine(ev.playerId)
+            ? this.localPlayerMotion
+            : ev.playerId
+              ? this.remotePlayerRigs.get(ev.playerId)?.motion
+              : undefined;
+          if (st) {
+            st.skillAnimKind = 'bolaDeFogo';
+            st.skillVariant = ev.step === 2 ? 'stepB' : 'stepA';
+            st.skillAnimDuration = 0.28;
+            st.skillAnimTimer = 0.28;
+            st.attackAnim = 0;
+          }
+          if (isMine(ev.playerId)) {
+            soundEngine.playBielSkill('bolaDeFogo', 'taiga', true);
+          }
+          if (Boolean(ev.inSewer) === Boolean(this.activeSewer)) {
+            const fx = createTaigaSkillVfx(
+              ev.step === 2 ? 'tigerClaw2' : 'tigerClaw1',
+              ev.radius,
+            );
+            fx.position.set(ev.x, 0, ev.z);
+            fx.rotation.y = ev.yaw;
+            this.combatGroup.add(fx);
+            this.meleeVfx.push({
+              group: fx,
+              life: 0.28,
+              maxLife: 0.28,
+              startScale: 0.65,
+              endScale: 1.15,
+            });
+            this.vfxEngine.emitDirectionalBurst(ev.x, 0.85, ev.z, ev.yaw, 0xf97316, 12, 0.7, 6.2);
+          }
+          break;
+        }
+        case 'TaigaHuntMarkProc': {
+          if (isMine(ev.playerId)) {
+            soundEngine.playTaigaHuntMarkProc();
+          }
+          if (Boolean(ev.inSewer) === Boolean(this.activeSewer)) {
+            const fx = createTaigaSkillVfx('huntMarkProc', 1.8);
+            fx.position.set(ev.x, 0, ev.z);
+            this.combatGroup.add(fx);
+            this.meleeVfx.push({
+              group: fx,
+              life: 0.34,
+              maxLife: 0.34,
+              startScale: 0.65,
+              endScale: 1.2,
+            });
+            this.spawnBurst(ev.x, 1.1, ev.z, 0xfbbf24, 14);
+            if (ev.heal > 0) {
+              this.spawnBurst(ev.x, 1.4, ev.z, 0x34d399, 8);
+            }
+          }
+          break;
+        }
+        case 'TaigaRoarWindup': {
+          const st = isMine(ev.playerId)
+            ? this.localPlayerMotion
+            : ev.playerId
+              ? this.remotePlayerRigs.get(ev.playerId)?.motion
+              : undefined;
+          if (st) {
+            st.taigaRoarWindupDuration = Math.max(0.1, ev.duration);
+            st.taigaRoarWindupTimer = ev.duration;
+          }
+          if (Boolean(ev.inSewer) === Boolean(this.activeSewer)) {
+            const fx = createTaigaSkillVfx('roarWindup', 4.6);
+            fx.position.set(ev.x, 0, ev.z);
+            this.combatGroup.add(fx);
+            this.meleeVfx.push({
+              group: fx,
+              life: Math.max(0.25, ev.duration),
+              maxLife: Math.max(0.25, ev.duration),
+              startScale: 1.0,
+              endScale: 0.32,
+            });
+          }
+          break;
+        }
+        case 'TaigaRoarBlast': {
+          const st = isMine(ev.playerId)
+            ? this.localPlayerMotion
+            : ev.playerId
+              ? this.remotePlayerRigs.get(ev.playerId)?.motion
+              : undefined;
+          if (st) {
+            st.taigaRoarWindupTimer = 0;
+            st.skillAnimKind = 'estacaDeGelo';
+            st.skillVariant = 'cast';
+            st.skillAnimDuration = 0.44;
+            st.skillAnimTimer = 0.44;
+          }
+          if (isMine(ev.playerId)) {
+            soundEngine.playTaigaRoar();
+            this.cameraShakeTimer = 0.24;
+            this.cameraShakeAmp = 0.14;
+          }
+          if (Boolean(ev.inSewer) === Boolean(this.activeSewer)) {
+            const fx = createTaigaSkillVfx('roarBlast', ev.radius);
+            fx.position.set(ev.x, 0, ev.z);
+            this.combatGroup.add(fx);
+            this.meleeVfx.push({
+              group: fx,
+              life: 0.44,
+              maxLife: 0.44,
+              startScale: 0.35,
+              endScale: 1.18,
+            });
+            this.vfxEngine.emitShockwave(ev.x, ev.z, 0xf59e0b, ev.radius * 1.15, 0.4);
+            this.spawnBurst(ev.x, 1.0, ev.z, 0xfef08a, 24);
+          }
+          break;
+        }
+        case 'TaigaHunterLeap': {
+          const st = isMine(ev.playerId)
+            ? this.localPlayerMotion
+            : ev.playerId
+              ? this.remotePlayerRigs.get(ev.playerId)?.motion
+              : undefined;
+          if (st) {
+            st.taigaLeapDuration = 0.32;
+            st.taigaLeapTimer = 0.32;
+          }
+          if (isMine(ev.playerId)) {
+            soundEngine.playBielSkill('laminaDeAgua', 'taiga', true);
+          }
+          if (Boolean(ev.inSewer) === Boolean(this.activeSewer)) {
+            const fx = createTaigaSkillVfx('hunterLeapStart', 1.8);
+            fx.position.set(ev.fromX, 0, ev.fromZ);
+            this.combatGroup.add(fx);
+            this.meleeVfx.push({
+              group: fx,
+              life: 0.3,
+              maxLife: 0.3,
+              startScale: 0.65,
+              endScale: 1.2,
+            });
+            this.spawnBurst(ev.fromX, 0.5, ev.fromZ, 0xfbbf24, 12);
+          }
+          break;
+        }
+        case 'TaigaHunterLeapImpact': {
+          const st = isMine(ev.playerId)
+            ? this.localPlayerMotion
+            : ev.playerId
+              ? this.remotePlayerRigs.get(ev.playerId)?.motion
+              : undefined;
+          if (st) {
+            st.taigaLeapTimer = 0;
+          }
+          if (isMine(ev.playerId)) {
+            soundEngine.playTaigaHunterLeapImpact();
+            this.cameraShakeTimer = 0.18;
+            this.cameraShakeAmp = ev.hitMarked ? 0.13 : 0.09;
+          }
+          if (Boolean(ev.inSewer) === Boolean(this.activeSewer)) {
+            const fx = createTaigaSkillVfx('hunterLeapImpact', ev.radius);
+            fx.position.set(ev.x, 0, ev.z);
+            this.combatGroup.add(fx);
+            this.meleeVfx.push({
+              group: fx,
+              life: 0.38,
+              maxLife: 0.38,
+              startScale: 0.45,
+              endScale: 1.15,
+            });
+            this.vfxEngine.emitShockwave(
+              ev.x,
+              ev.z,
+              ev.hitMarked ? 0xef4444 : 0xfbbf24,
+              ev.radius * 1.1,
+              0.35,
+            );
+            this.spawnBurst(ev.x, 0.8, ev.z, 0xf97316, 20);
+          }
+          break;
+        }
+        case 'TaigaLeapReset': {
+          if (isMine(ev.playerId)) {
+            this.callbacks.onNotification(
+              'Salto do Caçador: recarga reduzida em 70%!',
+              'gold',
+            );
+          }
+          if (Boolean(ev.inSewer) === Boolean(this.activeSewer)) {
+            const fx = createTaigaSkillVfx('leapReset', 2.4);
+            fx.position.set(ev.x, 0, ev.z);
+            this.combatGroup.add(fx);
+            this.meleeVfx.push({
+              group: fx,
+              life: 0.36,
+              maxLife: 0.36,
+              startScale: 0.5,
+              endScale: 1.25,
+            });
+            this.spawnBurst(ev.x, 1.1, ev.z, 0x34d399, 14);
+          }
+          break;
+        }
+        case 'TaigaPredatorStep': {
+          const st = isMine(ev.playerId)
+            ? this.localPlayerMotion
+            : ev.playerId
+              ? this.remotePlayerRigs.get(ev.playerId)?.motion
+              : undefined;
+          if (st) {
+            st.taigaPredatorPhase =
+              ev.kind === 'bite' ? 'bite' : 'slashes';
+            st.taigaPredatorTimer = ev.kind === 'bite' ? 0.34 : 0.24;
+          }
+          if (isMine(ev.playerId)) {
+            soundEngine.playTaigaPredatorStep(ev.kind);
+            if (ev.kind === 'impact' || ev.kind === 'bite') {
+              this.cameraShakeTimer = ev.kind === 'bite' ? 0.22 : 0.14;
+              this.cameraShakeAmp = ev.kind === 'bite' ? 0.14 : 0.09;
+            }
+          }
+          if (Boolean(ev.inSewer) === Boolean(this.activeSewer)) {
+            const vfxKind =
+              ev.kind === 'impact'
+                ? 'predatorImpact'
+                : ev.kind === 'claw'
+                  ? 'predatorClaw'
+                  : 'predatorBite';
+            const fx = createTaigaSkillVfx(vfxKind, ev.radius ?? 2.8);
+            fx.position.set(ev.x, 0, ev.z);
+            fx.rotation.y = ev.yaw;
+            this.combatGroup.add(fx);
+            this.meleeVfx.push({
+              group: fx,
+              life: ev.kind === 'bite' ? 0.38 : 0.26,
+              maxLife: ev.kind === 'bite' ? 0.38 : 0.26,
+              startScale: 0.55,
+              endScale: 1.18,
+            });
+            this.vfxEngine.emitDirectionalBurst(
+              ev.x,
+              0.95,
+              ev.z,
+              ev.yaw,
+              ev.kind === 'bite' ? 0xef4444 : 0xfef08a,
+              ev.kind === 'bite' ? 22 : 12,
+              0.85,
+              6.5,
+            );
+            if (ev.killed) {
+              this.vfxEngine.emitRisingSpiral(ev.x, 0.3, ev.z, 0x34d399, 16, 1.1);
+            }
+          }
+          break;
+        }
         case 'PlayerJoined':
           this.callbacks.onNotification(
             `${ev.name} (${CHARACTERS[ev.character].name} · ${
@@ -7857,13 +8845,21 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
     ownerKey = 'local',
     francisChannelingColossus = false,
     francisMountainSkinActive = false,
+    martinsGuardActive = false,
+    taigaTigerForm = false,
+    taigaGuardActive = false,
+    taigaPredatorExecActive = false,
   ): void {
-    const disp = Math.hypot(curX - st.lastX, curZ - st.lastZ);
+    const prevX = st.lastX;
+    const prevZ = st.lastZ;
+    const disp = Math.hypot(curX - prevX, curZ - prevZ);
     st.lastX = curX;
     st.lastZ = curZ;
 
     if (dt > 0.0005 && disp < 3.5) {
       const instSpeed = disp / dt;
+      st.tigerVelX = THREE.MathUtils.damp(st.tigerVelX, (curX - prevX) / dt, 16, dt);
+      st.tigerVelZ = THREE.MathUtils.damp(st.tigerVelZ, (curZ - prevZ) / dt, 16, dt);
       const baseRef =
         character === 'martins'
           ? 6.4
@@ -7883,8 +8879,75 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
         13,
         dt,
       );
+
+      if (character === 'taiga' && taigaTigerForm) {
+        const tigerBaseSpeed = CHARACTERS.taiga.baseSpeed;
+        const targetTigerNorm = THREE.MathUtils.clamp(
+          instSpeed / tigerBaseSpeed,
+          0,
+          1.42,
+        );
+        const prevTigerNorm = st.tigerSpeedNorm;
+        const dampLambda = targetTigerNorm >= prevTigerNorm ? 9.2 : 6.0;
+        st.tigerSpeedNorm = THREE.MathUtils.damp(
+          prevTigerNorm,
+          targetTigerNorm,
+          dampLambda,
+          dt,
+        );
+        if (targetTigerNorm < 0.01 && st.tigerSpeedNorm < 0.008) {
+          st.tigerSpeedNorm = 0;
+        }
+        const rawAccel = THREE.MathUtils.clamp(
+          (targetTigerNorm - prevTigerNorm) * 2.6,
+          -1,
+          1,
+        );
+        st.tigerAccel = THREE.MathUtils.damp(st.tigerAccel, rawAccel, 10, dt);
+
+        if (targetTigerNorm < 0.08 && prevTigerNorm > 0.14) {
+          st.tigerStopSettle = Math.max(
+            st.tigerStopSettle,
+            THREE.MathUtils.clamp(prevTigerNorm * 1.15, 0.25, 1),
+          );
+        } else if (targetTigerNorm > 0.25) {
+          st.tigerStopSettle = THREE.MathUtils.damp(st.tigerStopSettle, 0, 12, dt);
+        } else {
+          st.tigerStopSettle = THREE.MathUtils.damp(st.tigerStopSettle, 0, 5.2, dt);
+        }
+
+        const s = st.tigerSpeedNorm;
+        const strideLen =
+          s < 0.42
+            ? THREE.MathUtils.lerp(1.18, 1.56, s / 0.42)
+            : s < 0.78
+              ? THREE.MathUtils.lerp(1.56, 2.25, (s - 0.42) / 0.36)
+              : THREE.MathUtils.lerp(
+                  2.25,
+                  3.15,
+                  THREE.MathUtils.clamp((s - 0.78) / 0.48, 0, 1),
+                );
+        if (disp > 0.0005) {
+          st.tigerStridePhase =
+            (st.tigerStridePhase + (disp / strideLen) * Math.PI * 2) %
+            (Math.PI * 2);
+        } else if (st.tigerSpeedNorm > 0.04) {
+          st.tigerStridePhase =
+            (st.tigerStridePhase +
+              ((st.tigerSpeedNorm * tigerBaseSpeed * dt * 0.45) / strideLen) *
+                Math.PI *
+                2) %
+            (Math.PI * 2);
+        }
+      }
     } else if (disp >= 3.5) {
       st.speedFactor = 0;
+      st.tigerSpeedNorm = 0;
+      st.tigerAccel = 0;
+      st.tigerStopSettle = 0;
+      st.tigerVelX = 0;
+      st.tigerVelZ = 0;
+      resetTigerTailPhysicsState(st.tigerTailPhysics);
     }
 
     // Giro suave do corpo + inclinação lateral proporcional à curva
@@ -7900,8 +8963,15 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
     if (dt > 0.0005) {
       const targetLean = THREE.MathUtils.clamp(yawDiff / Math.max(0.016, dt) * 0.018, -0.14, 0.14);
       st.turnLean = THREE.MathUtils.damp(st.turnLean, targetLean, 12, dt);
+      const rawTurnRate = THREE.MathUtils.clamp(
+        yawDiff / Math.max(0.016, dt) / 7.5,
+        -1,
+        1,
+      );
+      st.tigerTurnRate = THREE.MathUtils.damp(st.tigerTurnRate, rawTurnRate, 10, dt);
     } else {
       st.turnLean = 0;
+      st.tigerTurnRate = 0;
     }
 
     if (!st.attackLocked && pCast > st.prevCastTimer + 0.05 && st.attackAnim <= 0.02) {
@@ -7920,12 +8990,29 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
         st.skillVariant = null;
       }
     }
+    if (st.taigaRoarWindupTimer > 0 && dt > 0) {
+      st.taigaRoarWindupTimer = Math.max(0, st.taigaRoarWindupTimer - dt);
+    }
+    if (st.taigaLeapTimer > 0 && dt > 0) {
+      st.taigaLeapTimer = Math.max(0, st.taigaLeapTimer - dt);
+    }
+    if (st.taigaPredatorTimer > 0 && dt > 0) {
+      st.taigaPredatorTimer = Math.max(0, st.taigaPredatorTimer - dt);
+      if (st.taigaPredatorTimer <= 0) {
+        st.taigaPredatorPhase = null;
+      }
+    }
     if (st.portalFoldTimer > 0 && dt > 0) {
       st.portalFoldTimer = Math.max(0, st.portalFoldTimer - dt);
       const fp = 1 - st.portalFoldTimer / 0.26;
       const foldX = Math.max(0.08, Math.abs(Math.cos(fp * Math.PI)));
       const foldY = 1 + 0.16 * Math.sin(fp * Math.PI);
       rig.bodyGroup.scale.set(foldX, foldY, 1);
+    } else if (st.formTransitionTimer > 0 && dt > 0) {
+      st.formTransitionTimer = Math.max(0, st.formTransitionTimer - dt);
+      const tp = 1 - st.formTransitionTimer / 0.26;
+      const pulse = 0.88 + Math.sin(tp * Math.PI * 0.5) * 0.12 + Math.sin(tp * Math.PI) * 0.08;
+      rig.bodyGroup.scale.setScalar(pulse);
     } else {
       rig.bodyGroup.scale.set(1, 1, 1);
     }
@@ -8027,6 +9114,12 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
           st.skillAnimTimer > 0 && st.skillAnimKind
             ? 1 - st.skillAnimTimer / st.skillAnimDuration
             : null,
+        skillVariant: st.skillVariant,
+        empoweredStrikeForm: st.attackAnim > 0 ? st.martinsEmpoweredForm : null,
+        martinsCapoeiraStep: st.martinsCapoeiraStep,
+        martinsGuardActive,
+        martinsRodaKind: st.martinsRodaKind,
+        martinsRodaStep: st.martinsRodaStep,
         dashProgress:
           dashTimer > 0 ? THREE.MathUtils.clamp(1 - dashTimer / 0.22, 0, 1) : null,
         hurtIntensity: pHurt,
@@ -8071,6 +9164,54 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
       });
     } else if (rig.mixamoHeroParts) {
       rig.bodyGroup.position.y = 0;
+      if (!(character === 'taiga' && taigaTigerForm) && st.tigerTailPhysics.initialized) {
+        resetTigerTailPhysicsState(st.tigerTailPhysics);
+      }
+      let targetIdleAlert = 0.15;
+      if (character === 'taiga' && taigaTigerForm) {
+        if (
+          st.attackAnim > 0 ||
+          st.skillAnimTimer > 0 ||
+          pHurt > 0.02 ||
+          taigaPredatorExecActive ||
+          st.taigaRoarWindupTimer > 0
+        ) {
+          st.tigerCombatAlertTimer = 4.5;
+        } else if (dt > 0) {
+          st.tigerCombatAlertTimer = Math.max(0, st.tigerCombatAlertTimer - dt);
+        }
+
+        const enemies =
+          this.mode === 'crossplay' && this.remoteState
+            ? this.remoteState.enemies
+            : this.world.enemies;
+        let minEnemyDist = Infinity;
+        for (const e of enemies) {
+          if (e.hp <= 0) continue;
+          if (Boolean(e.inSewer) !== Boolean(this.activeSewer)) continue;
+          const d = Math.hypot(e.x - curX, e.z - curZ);
+          if (d < minEnemyDist) minEnemyDist = d;
+        }
+
+        const passiveMode =
+          this.mode === 'devtest' && this.world.devEnemiesPassive;
+        const attentiveRadius = passiveMode ? 5.0 : 16.5;
+        if (st.tigerCombatAlertTimer > 0 || (!passiveMode && minEnemyDist < 7.5)) {
+          targetIdleAlert = 0.95;
+        } else if (minEnemyDist < attentiveRadius || st.tigerStopSettle > 0.06) {
+          targetIdleAlert = 0.52;
+        } else {
+          targetIdleAlert =
+            0.1 + 0.14 * Math.max(0, Math.sin(this.elapsed * 0.17 + 0.5));
+        }
+        st.tigerIdleAlertness = THREE.MathUtils.damp(
+          st.tigerIdleAlertness,
+          targetIdleAlert,
+          2.2,
+          dt,
+        );
+      }
+
       applyMixamoHeroCombatAnimation(rig.mixamoHeroParts, character, {
         elapsed: this.elapsed,
         walkPhase: st.walkPhase,
@@ -8092,6 +9233,46 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
         dashProgress:
           dashTimer > 0 ? THREE.MathUtils.clamp(1 - dashTimer / 0.22, 0, 1) : null,
         hurtIntensity: pHurt,
+        taigaTigerForm,
+        taigaGuardActive,
+        taigaRoarWindupProgress:
+          st.taigaRoarWindupTimer > 0
+            ? 1 - st.taigaRoarWindupTimer / Math.max(0.1, st.taigaRoarWindupDuration)
+            : null,
+        taigaLeapProgress:
+          st.taigaLeapTimer > 0
+            ? 1 - st.taigaLeapTimer / Math.max(0.1, st.taigaLeapDuration)
+            : null,
+        taigaPredatorPhase:
+          st.taigaPredatorTimer > 0 && st.taigaPredatorPhase
+            ? st.taigaPredatorPhase
+            : taigaPredatorExecActive
+              ? 'pursuit'
+              : null,
+        tigerLocomotion:
+          character === 'taiga' && taigaTigerForm
+            ? {
+                speedNorm: st.tigerSpeedNorm,
+                stridePhase: st.tigerStridePhase,
+                accel: st.tigerAccel,
+                stopSettle: st.tigerStopSettle,
+                turnRate: st.tigerTurnRate,
+                idleAlertness: st.tigerIdleAlertness,
+              }
+            : null,
+        tigerTailPhysics:
+          character === 'taiga' && taigaTigerForm
+            ? {
+                state: st.tigerTailPhysics,
+                config: this.tigerTailPhysicsConfig,
+                dt: Math.min(dt, 0.05),
+                yaw: rig.group.rotation.y,
+                vx: st.tigerVelX,
+                vz: st.tigerVelZ,
+                turnRate: st.tigerTurnRate,
+                speedNorm: st.tigerSpeedNorm,
+              }
+            : null,
       });
     } else if (rig.skinnedHeroParts) {
       rig.bodyGroup.position.y = 0;
@@ -8170,12 +9351,17 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
     }
   }
 
-  private startEnemyDeath(rig: EnemyRig, kind: DeathAnimEnemyKind): void {
+  private startEnemyDeath(
+    rig: EnemyRig,
+    kind: DeathAnimEnemyKind,
+    slimeSoftBody?: SlimeSoftBodyState,
+  ): void {
     rig.hpBarGroup.visible = false;
     for (const m of rig.flashMaterials) {
       m.emissive.setHex(0x000000);
       m.emissiveIntensity = 0;
     }
+    rig.group.userData.__deathOpacityPrepared = true;
     rig.group.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
         const m = obj as THREE.Mesh;
@@ -8218,6 +9404,9 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
       duration,
       burstSpawned: false,
       impactSpawned: false,
+      slimeSoftBody:
+        slimeSoftBody ??
+        (kind === 'SlimeMusgo' ? createSlimeSoftBodyState() : undefined),
     });
   }
 
@@ -8240,11 +9429,14 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
   }
 
   private disposeDyingRig(rig: EnemyRig): void {
+    rig.group.userData.__disposed = true;
     this.combatGroup.remove(rig.group);
     rig.group.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
         const m = obj as THREE.Mesh;
-        m.geometry?.dispose();
+        if (!m.geometry?.userData?.__sharedGlbAsset) {
+          m.geometry?.dispose();
+        }
         const mats = Array.isArray(m.material) ? m.material : [m.material];
         for (const mat of mats) {
           mat?.dispose();
@@ -8396,23 +9588,24 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
       if (kind === 'SlimeMusgo' && rig.slimeParts) {
         const { domeGroup, puddleRing, sproutGroup, bubbles } = rig.slimeParts;
         let fade = 1;
+        let hopY = 0;
+        let deathMelt = 0;
+        let externalImpact = 0;
 
         if (p < 0.22) {
-          // Fase 1: Choque inicial gelatinoso com vibração e compressão
+          // Fase 1: Choque inicial gelatinoso com impacto e compressão elástica
           const t = p / 0.22;
           const ease = Math.sin((t * Math.PI) / 2);
-          const wobble = Math.sin(t * Math.PI * 5) * 0.08 * (1 - t);
-          rig.bodyGroup.position.y = Math.sin(t * Math.PI) * 0.08;
-          domeGroup.scale.set(
-            1 + 0.28 * ease + wobble,
-            1 - 0.44 * ease,
-            1 + 0.28 * ease - wobble,
-          );
-          domeGroup.rotation.x = -0.14 * ease;
-          puddleRing.scale.set(1 + 0.16 * ease, 1, 1 + 0.16 * ease);
-          sproutGroup.rotation.z = 0.25 * ease;
+          hopY = Math.sin(t * Math.PI) * 0.08;
+          deathMelt = 0.22 * ease;
+          if (!entry.impactSpawned) {
+            entry.impactSpawned = true;
+            externalImpact = 1.25;
+          }
+          puddleRing?.scale.set(1 + 0.16 * ease, 1, 1 + 0.16 * ease);
+          if (sproutGroup) sproutGroup.rotation.z = 0.25 * ease;
         } else if (p < 0.72) {
-          // Fase 2: Derretimento em poça e murchamento do broto
+          // Fase 2: Derretimento viscoso em poça orgânica
           if (!entry.burstSpawned) {
             entry.burstSpawned = true;
             this.spawnBurst(wx, 0.45, wz, 0x34d399, 10);
@@ -8420,40 +9613,62 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
           }
           const t = (p - 0.22) / 0.5;
           const melt = 1 - Math.pow(1 - t, 2);
-          rig.bodyGroup.position.y = 0;
-          domeGroup.scale.set(
-            THREE.MathUtils.lerp(1.28, 1.56, melt),
-            THREE.MathUtils.lerp(0.56, 0.07, melt),
-            THREE.MathUtils.lerp(1.28, 1.56, melt),
-          );
-          domeGroup.rotation.x = THREE.MathUtils.lerp(-0.14, 0.04, melt);
-          puddleRing.scale.set(
+          deathMelt = THREE.MathUtils.lerp(0.22, 0.9, melt);
+          puddleRing?.scale.set(
             THREE.MathUtils.lerp(1.16, 1.72, melt),
             THREE.MathUtils.lerp(1, 0.45, melt),
             THREE.MathUtils.lerp(1.16, 1.72, melt),
           );
-          sproutGroup.rotation.z = THREE.MathUtils.lerp(0.25, 1.48, melt);
-          sproutGroup.rotation.x = 0.65 * melt;
-          const bubbleScale = Math.max(0.01, 1 - melt * 1.15);
-          for (const b of bubbles) {
-            b.scale.setScalar(bubbleScale);
+          if (sproutGroup) {
+            sproutGroup.rotation.z = THREE.MathUtils.lerp(0.25, 1.48, melt);
+            sproutGroup.rotation.x = 0.65 * melt;
+          }
+          if (bubbles) {
+            const bubbleScale = Math.max(0.01, 1 - melt * 1.15);
+            for (const b of bubbles) {
+              b.scale.setScalar(bubbleScale);
+            }
           }
         } else {
           // Fase 3: Dissolução final da poça
           const t = (p - 0.72) / 0.28;
           fade = 1 - t;
-          domeGroup.scale.set(
-            1.56 + 0.14 * t,
-            Math.max(0.02, 0.07 * (1 - t)),
-            1.56 + 0.14 * t,
-          );
-          puddleRing.scale.set(1.72 + 0.16 * t, 0.35, 1.72 + 0.16 * t);
-          sproutGroup.rotation.z = 1.48;
-          sproutGroup.rotation.x = 0.65;
-          for (const b of bubbles) {
-            b.scale.setScalar(0.01);
+          deathMelt = THREE.MathUtils.lerp(0.9, 1.0, t);
+          puddleRing?.scale.set(1.72 + 0.16 * t, 0.35, 1.72 + 0.16 * t);
+          if (sproutGroup) {
+            sproutGroup.rotation.z = 1.48;
+            sproutGroup.rotation.x = 0.65;
+          }
+          if (bubbles) {
+            for (const b of bubbles) {
+              b.scale.setScalar(0.01);
+            }
           }
         }
+
+        rig.bodyGroup.position.y = hopY;
+        domeGroup.scale.set(1, 1, 1);
+        domeGroup.rotation.x = 0;
+
+        if (!entry.slimeSoftBody) {
+          entry.slimeSoftBody = createSlimeSoftBodyState();
+        }
+        const frame = stepSlimeSoftBodyPhysics(
+          entry.slimeSoftBody,
+          {
+            dt,
+            elapsed: this.elapsed + entry.elapsed,
+            worldX: wx,
+            worldZ: wz,
+            yaw,
+            verticalY: hopY,
+            isAirborne: hopY > 0.03,
+            externalImpact,
+            deathMelt,
+          },
+          this.slimeSoftBodyConfig,
+        );
+        applySlimeSoftBodyPose(rig.slimeParts, frame);
         this.setRigDeathOpacity(rig, fade);
       } else if (kind === 'GolemBroto' && rig.golemParts) {
         const {
@@ -9500,6 +10715,44 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
               localColossus.z - this.playerRig.group.position.z,
             )
           : pYaw;
+      const localMartinsGuard = isRemote
+        ? (remoteMe?.martinsGuardTimer ?? 0) > 0
+        : (this.world.biel.martinsGuardTimer ?? 0) > 0;
+      const localMartinsUlt = isRemote
+        ? (remoteMe?.martinsUltTimer ?? 0) > 0
+        : (this.world.biel.martinsUltTimer ?? 0) > 0;
+      const localMartinsUltEmpowered = isRemote
+        ? Boolean(remoteMe?.martinsUltEmpowered)
+        : Boolean(this.world.biel.martinsUltEmpowered);
+      const localMartinsCadence = isRemote
+        ? (remoteMe?.martinsCadenceStacks ?? 0)
+        : (this.world.biel.martinsCadenceStacks ?? 0);
+      const localMartinsReachBuff = isRemote
+        ? (remoteMe?.martinsStepReachBuffTimer ?? 0) > 0
+        : (this.world.biel.martinsStepReachBuffTimer ?? 0) > 0;
+
+      const localTaigaTiger =
+        localChar === 'taiga' &&
+        (isRemote ? Boolean(remoteMe?.taigaTigerForm) : Boolean(this.world.biel.taigaTigerForm));
+      const localTaigaGuard =
+        localChar === 'taiga' &&
+        !localTaigaTiger &&
+        (isRemote
+          ? (remoteMe?.taigaGuardTimer ?? 0) > 0 && (remoteMe?.taigaGuardShield ?? 0) > 0
+          : (this.world.biel.taigaGuardTimer ?? 0) > 0 &&
+            (this.world.biel.taigaGuardShield ?? 0) > 0);
+      const localTaigaPredatorExec =
+        localChar === 'taiga' &&
+        localTaigaTiger &&
+        (isRemote
+          ? Boolean(remoteMe?.taigaPredatorExecActive)
+          : Boolean(this.world.biel.taigaPredatorExecActive));
+      const localTaigaPredatorHaste =
+        localChar === 'taiga' &&
+        (isRemote
+          ? (remoteMe?.taigaPredatorHasteTimer ?? 0) > 0
+          : (this.world.biel.taigaPredatorHasteTimer ?? 0) > 0);
+
       if (this.mode === 'devtest' && this.devBielAnim && localChar === 'biel') {
         this.playerRig.group.rotation.y = dampAngle(
           this.playerRig.group.rotation.y,
@@ -9536,6 +10789,10 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
           isRemote ? this.remoteLocalPlayerId : 'local',
           localColossusActive,
           localMountainTimer > 0,
+          localMartinsGuard,
+          localTaigaTiger,
+          localTaigaGuard,
+          localTaigaPredatorExec,
         );
       }
 
@@ -9545,11 +10802,49 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
           this.mode === 'devtest' &&
           this.devFrancisAnim?.startsWith('col_')
         );
-      if (localChar === 'francis' && localMountainTimer > 0 && !localColossusActive) {
+      if (localChar === 'martins') {
+        if (this.playerRig.martinsRodaGroup) {
+          this.playerRig.martinsRodaGroup.visible = localMartinsUlt && !this.activeInterior;
+          if (localMartinsUlt) {
+            this.playerRig.martinsRodaGroup.rotation.y =
+              this.elapsed * (localMartinsUltEmpowered ? 2.4 : 1.7);
+            this.playerRig.martinsRodaGroup.scale.setScalar(
+              localMartinsUltEmpowered ? 1.34 : 1.0,
+            );
+          }
+        }
+        if (this.playerRig.martinsGuardMesh) {
+          this.playerRig.martinsGuardMesh.visible = localMartinsGuard && !this.activeInterior;
+        }
+        if (localMartinsCadence > 0 || localMartinsReachBuff) {
+          this.playerRig.auraRing.visible = true;
+          const auraMat = this.playerRig.auraRing.material as THREE.MeshBasicMaterial;
+          auraMat.color.setHex(
+            localMartinsCadence >= 5
+              ? 0xfef08a
+              : localMartinsReachBuff
+                ? 0x10b981
+                : 0xf59e0b,
+          );
+          auraMat.opacity =
+            localMartinsCadence >= 5
+              ? 0.64 + Math.sin(this.elapsed * 8.0) * 0.16
+              : 0.24 + localMartinsCadence * 0.08;
+        } else {
+          this.playerRig.auraRing.visible = false;
+        }
+      } else if (localChar === 'francis' && localMountainTimer > 0 && !localColossusActive) {
         this.playerRig.auraRing.visible = true;
         (this.playerRig.auraRing.material as THREE.MeshBasicMaterial).color.setHex(0xf59e0b);
         (this.playerRig.auraRing.material as THREE.MeshBasicMaterial).opacity =
           0.52 + Math.sin(this.elapsed * 6.5) * 0.14;
+      } else if (localChar === 'taiga' && (localTaigaGuard || localTaigaPredatorHaste)) {
+        this.playerRig.auraRing.visible = true;
+        (this.playerRig.auraRing.material as THREE.MeshBasicMaterial).color.setHex(
+          localTaigaPredatorHaste ? 0xf97316 : 0xfde047,
+        );
+        (this.playerRig.auraRing.material as THREE.MeshBasicMaterial).opacity =
+          0.48 + Math.sin(this.elapsed * 7.2) * 0.16;
       } else {
         this.playerRig.auraRing.visible = false;
       }
@@ -9713,6 +11008,19 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
                 rColossus.z - entry.rig.group.position.z,
               )
             : entry.targetYaw;
+        const rMartinsGuard = (rp.martinsGuardTimer ?? 0) > 0;
+        const rMartinsUlt = (rp.martinsUltTimer ?? 0) > 0;
+        const rMartinsUltEmpowered = Boolean(rp.martinsUltEmpowered);
+        const rMartinsCadence = rp.martinsCadenceStacks ?? 0;
+        const rMartinsReachBuff = (rp.martinsStepReachBuffTimer ?? 0) > 0;
+        const rTaigaTiger = rp.character === 'taiga' && Boolean(rp.taigaTigerForm);
+        const rTaigaGuard =
+          rp.character === 'taiga' &&
+          !rTaigaTiger &&
+          (rp.taigaGuardTimer ?? 0) > 0 &&
+          (rp.taigaGuardShield ?? 0) > 0;
+        const rTaigaPredatorExec =
+          rp.character === 'taiga' && rTaigaTiger && Boolean(rp.taigaPredatorExecActive);
         this.animatePlayerRig(
           entry.rig,
           entry.motion,
@@ -9728,8 +11036,43 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
           rp.id,
           rColossusActive,
           (rp.francisMountainSkinTimer ?? 0) > 0,
+          rMartinsGuard,
+          rTaigaTiger,
+          rTaigaGuard,
+          rTaigaPredatorExec,
         );
-        if (
+        if (rp.character === 'martins') {
+          if (entry.rig.martinsRodaGroup) {
+            entry.rig.martinsRodaGroup.visible = rMartinsUlt && !this.activeInterior;
+            if (rMartinsUlt) {
+              entry.rig.martinsRodaGroup.rotation.y =
+                this.elapsed * (rMartinsUltEmpowered ? 2.4 : 1.7);
+              entry.rig.martinsRodaGroup.scale.setScalar(
+                rMartinsUltEmpowered ? 1.34 : 1.0,
+              );
+            }
+          }
+          if (entry.rig.martinsGuardMesh) {
+            entry.rig.martinsGuardMesh.visible = rMartinsGuard && !this.activeInterior;
+          }
+          if (rMartinsCadence > 0 || rMartinsReachBuff) {
+            entry.rig.auraRing.visible = true;
+            const auraMat = entry.rig.auraRing.material as THREE.MeshBasicMaterial;
+            auraMat.color.setHex(
+              rMartinsCadence >= 5
+                ? 0xfef08a
+                : rMartinsReachBuff
+                  ? 0x10b981
+                  : 0xf59e0b,
+            );
+            auraMat.opacity =
+              rMartinsCadence >= 5
+                ? 0.64 + Math.sin(this.elapsed * 8.0) * 0.16
+                : 0.24 + rMartinsCadence * 0.08;
+          } else {
+            entry.rig.auraRing.visible = false;
+          }
+        } else if (
           rp.character === 'francis' &&
           (rp.francisMountainSkinTimer ?? 0) > 0 &&
           !rColossusActive
@@ -9738,6 +11081,16 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
           (entry.rig.auraRing.material as THREE.MeshBasicMaterial).color.setHex(0xf59e0b);
           (entry.rig.auraRing.material as THREE.MeshBasicMaterial).opacity =
             0.52 + Math.sin(this.elapsed * 6.5) * 0.14;
+        } else if (
+          rp.character === 'taiga' &&
+          (rTaigaGuard || (rp.taigaPredatorHasteTimer ?? 0) > 0)
+        ) {
+          entry.rig.auraRing.visible = true;
+          (entry.rig.auraRing.material as THREE.MeshBasicMaterial).color.setHex(
+            (rp.taigaPredatorHasteTimer ?? 0) > 0 ? 0xf97316 : 0xfde047,
+          );
+          (entry.rig.auraRing.material as THREE.MeshBasicMaterial).opacity =
+            0.48 + Math.sin(this.elapsed * 7.2) * 0.16;
         } else {
           entry.rig.auraRing.visible = false;
         }
@@ -10209,6 +11562,32 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
       }
     }
 
+    // Rastros de fogo da habilidade E (Investida Flamejante) de Taiga
+    const taigaFireList = (
+      isRemote ? (this.remoteState!.taigaFireZones ?? []) : this.world.taigaFireZones
+    ).filter((z) => Boolean(z.inSewer) === Boolean(this.activeSewer));
+    const activeFireIds = new Set<number>();
+    for (const fz of taigaFireList) {
+      activeFireIds.add(fz.id);
+      let mesh = this.taigaFireMeshes.get(fz.id);
+      if (!mesh) {
+        mesh = createTaigaFireTrailMesh(fz.radius);
+        this.combatGroup.add(mesh);
+        this.taigaFireMeshes.set(fz.id, mesh);
+      }
+      mesh.position.set(fz.x, 0, fz.z);
+      const fade = Math.min(1, fz.remaining / 0.6);
+      const flicker = (0.94 + Math.sin(this.elapsed * 14 + fz.id) * 0.06) * fade;
+      mesh.scale.setScalar(Math.max(0.1, flicker));
+      mesh.rotation.y = this.elapsed * 1.4;
+    }
+    for (const [id, mesh] of this.taigaFireMeshes.entries()) {
+      if (!activeFireIds.has(id)) {
+        this.combatGroup.remove(mesh);
+        this.taigaFireMeshes.delete(id);
+      }
+    }
+
     // Efeitos de ataque corpo a corpo e explosões em área
     for (let i = this.meleeVfx.length - 1; i >= 0; i--) {
       const fx = this.meleeVfx[i];
@@ -10405,16 +11784,19 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
             attackAnim: 0,
             prevAttackTimer: enemy.attackTimer,
             splashSpawned: false,
+            softBody: createSlimeSoftBodyState(),
           };
           this.slimeStates.set(enemy.id, st);
         }
 
         const safeDt = Math.max(0.001, dt);
         const instSpeed =
-          Math.hypot(enemy.x - st.lastX, enemy.z - st.lastZ) / safeDt;
+          dt > 0
+            ? Math.hypot(enemy.x - st.lastX, enemy.z - st.lastZ) / safeDt
+            : 0;
         st.lastX = enemy.x;
         st.lastZ = enemy.z;
-        const targetSpeedFactor = Math.min(1.25, instSpeed / 2.1);
+        const targetSpeedFactor = Math.min(1.5, instSpeed / 2.1);
         st.speedFactor = THREE.MathUtils.damp(
           st.speedFactor,
           targetSpeedFactor,
@@ -10430,11 +11812,8 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
         st.prevAttackTimer = enemy.attackTimer;
 
         let hopY = 0;
-        let squashY = 1;
-        let squashXZ = 1;
-        let pitch = 0;
         let lungeZ = 0;
-        let sproutPitch = 0;
+        let externalImpact = 0;
 
         if (st.attackAnim > 0) {
           st.attackAnim = Math.max(0, st.attackAnim - dt);
@@ -10443,25 +11822,21 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
           if (p < 0.24) {
             // Fase 1: Comprimir para o bote
             const t = p / 0.24;
-            squashY = 1 - 0.34 * t;
-            squashXZ = 1 + 0.26 * t;
-            pitch = -0.22 * t;
             lungeZ = -0.14 * t;
-            sproutPitch = -0.35 * t;
+            if (p <= dt * 2.5) {
+              externalImpact = 0.35;
+            }
           } else if (p < 0.62) {
             // Fase 2: Salto e avanço ofensivo
             const t = (p - 0.24) / 0.38;
             const arc = Math.sin(t * Math.PI);
             hopY = arc * 0.44;
             lungeZ = Math.sin(t * Math.PI * 0.85) * 0.64;
-            pitch = 0.44 * arc;
-            squashY = 1 + 0.32 * arc;
-            squashXZ = 1 - 0.16 * arc;
-            sproutPitch = -0.45 * arc;
           } else {
             // Fase 3: Impacto e respingo gelatinoso
             if (!st.splashSpawned) {
               st.splashSpawned = true;
+              externalImpact = 1.25;
               const splash = createMeleeEffectMesh('slimeSplash');
               splash.position.set(
                 rig.group.position.x,
@@ -10481,61 +11856,52 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
               );
             }
             const t = (p - 0.62) / 0.38;
-            const impact = Math.sin(t * Math.PI);
             lungeZ = (1 - t) * 0.18;
-            squashY = 1 - 0.3 * impact;
-            squashXZ = 1 + 0.26 * impact;
-            pitch = 0.14 * (1 - t);
-            sproutPitch = 0.58 * impact;
           }
         } else {
-          // Movimentação por saltos elásticos ou respiração ociosa
+          // Movimentação diferenciada: Idle ondulante / Caminhada viscosa / Corrida elástica
           st.hopPhase += dt * (3.2 + st.speedFactor * 6.0);
           const s = Math.sin(st.hopPhase);
-          if (st.speedFactor > 0.12) {
+          if (st.speedFactor > 0.55) {
             if (s > 0) {
-              hopY = Math.pow(s, 0.78) * 0.46 * st.speedFactor;
-              squashY = 1 + s * 0.28 * st.speedFactor;
-              squashXZ = 1 - s * 0.14 * st.speedFactor;
-              pitch = 0.18 * s * st.speedFactor;
-              sproutPitch = -0.34 * s * st.speedFactor;
-            } else {
-              const sq = -s * st.speedFactor;
-              squashY = 1 - sq * 0.26;
-              squashXZ = 1 + sq * 0.22;
-              pitch = -0.06 * sq;
-              sproutPitch = 0.34 * sq;
+              hopY = Math.pow(s, 0.78) * 0.42 * Math.min(1.25, st.speedFactor);
             }
-          } else {
-            const breathe = Math.sin(this.elapsed * 3.1 + enemy.id);
-            squashY = 1 + breathe * 0.055;
-            squashXZ = 1 - breathe * 0.035;
-            sproutPitch = Math.sin(this.elapsed * 2.2 + enemy.id) * 0.1;
+          } else if (st.speedFactor > 0.12) {
+            if (s > 0) {
+              hopY = Math.pow(s, 0.88) * 0.13 * st.speedFactor;
+            }
           }
         }
 
+        const frame = stepSlimeSoftBodyPhysics(
+          st.softBody,
+          {
+            dt,
+            elapsed: this.elapsed,
+            worldX: enemy.x + Math.sin(enemy.yaw) * lungeZ,
+            worldZ: enemy.z + Math.cos(enemy.yaw) * lungeZ,
+            yaw: enemy.yaw,
+            verticalY: hopY,
+            isAirborne: hopY > 0.04,
+            externalImpact,
+            deathMelt: 0,
+            seed: enemy.id,
+          },
+          this.slimeSoftBodyConfig,
+        );
+        applySlimeSoftBodyPose(rig.slimeParts, frame);
+
         rig.bodyGroup.position.y = hopY;
-        const { domeGroup, puddleRing, sproutGroup, bubbles } = rig.slimeParts;
-        domeGroup.scale.set(squashXZ, squashY, squashXZ);
+        const { domeGroup, puddleRing } = rig.slimeParts;
+        domeGroup.scale.set(1, 1, 1);
         domeGroup.position.z = lungeZ;
-        domeGroup.rotation.x = pitch;
+        domeGroup.rotation.x = 0;
 
-        const puddleScale =
-          squashXZ * (1 - Math.min(0.35, hopY * 0.65));
-        puddleRing.scale.set(puddleScale, 1, puddleScale);
-        puddleRing.position.z = lungeZ * 0.6;
-
-        sproutGroup.rotation.x = sproutPitch;
-        sproutGroup.rotation.z =
-          Math.sin(this.elapsed * 4.5 + enemy.id) * 0.12;
-
-        if (bubbles[0]) {
-          bubbles[0].position.y =
-            0.52 + Math.sin(this.elapsed * 4.2 + enemy.id) * 0.06;
-        }
-        if (bubbles[1]) {
-          bubbles[1].position.y =
-            0.32 + Math.cos(this.elapsed * 3.6 + enemy.id) * 0.05;
+        if (puddleRing) {
+          const puddleScale =
+            frame.squashXZ * (1 - Math.min(0.35, hopY * 0.65));
+          puddleRing.scale.set(puddleScale, 1, puddleScale);
+          puddleRing.position.z = lungeZ * 0.6;
         }
       } else if (enemy.kind === 'GolemBroto' && rig.golemParts) {
         let st = this.golemStates.get(enemy.id);
@@ -12042,6 +13408,40 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
         }
       }
 
+      // Marca de Caça e Atordoamento (Taiga)
+      const hasHuntMark = (enemy.taigaHuntMarkTimer ?? 0) > 0;
+      const isStunned = (enemy.stunTimer ?? 0) > 0;
+      const hasTaigaStatus = hasHuntMark || isStunned;
+      let statusGroup = this.taigaEnemyStatusBadges.get(enemy.id);
+      if (hasTaigaStatus && !statusGroup) {
+        statusGroup = createTaigaEnemyStatusGroup();
+        rig.group.add(statusGroup);
+        this.taigaEnemyStatusBadges.set(enemy.id, statusGroup);
+      }
+      if (statusGroup) {
+        statusGroup.visible = hasTaigaStatus;
+        if (hasTaigaStatus) {
+          statusGroup.position.set(
+            0,
+            rig.hpBarGroup.position.y + (hasAnyAnn ? 0.92 : 0.56),
+            0,
+          );
+          statusGroup.quaternion.copy(this.camera.quaternion);
+          const hm = statusGroup.getObjectByName('huntMark');
+          const sr = statusGroup.getObjectByName('stunRing');
+          if (hm) {
+            hm.visible = hasHuntMark;
+            hm.position.y = Math.sin(this.elapsed * 5.2 + enemy.id) * 0.06;
+            const pulse = 1 + Math.sin(this.elapsed * 7.0) * 0.1;
+            hm.scale.setScalar(pulse);
+          }
+          if (sr) {
+            sr.visible = isStunned;
+            sr.rotation.y = this.elapsed * 4.8;
+          }
+        }
+      }
+
       // Âncora Temporal da habilidade E de Biel
       if (enemy.bielTemporalMark && enemy.bielTemporalMark.remaining > 0) {
         let anchorMesh = this.bielTemporalAnchorMeshes.get(enemy.id);
@@ -12087,13 +13487,14 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
             kind === 'ColossoCarmesim' ||
             kind === 'MonarcaAbissal')
         ) {
-          this.startEnemyDeath(rig, kind);
+          this.startEnemyDeath(rig, kind, this.slimeStates.get(id)?.softBody);
         } else {
           this.combatGroup.remove(rig.group);
         }
         this.enemyMeshes.delete(id);
         this.enemyMeshKinds.delete(id);
         this.enemyAnnotationBadges.delete(id);
+        this.taigaEnemyStatusBadges.delete(id);
         this.slimeStates.delete(id);
         this.golemStates.delete(id);
         this.titanStates.delete(id);
@@ -12767,6 +14168,24 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
       } else if (this.mode === 'crossplay' && this.crossplayClient) {
         this.crossplayClient.sendMove(mx, mz);
         if (!deadLocked) {
+          const remoteMeAim = this.remoteState?.players.find(
+            (p) => p.id === this.remoteLocalPlayerId,
+          );
+          if (
+            remoteMeAim?.character === 'martins' &&
+            (remoteMeAim.martinsUltTimer ?? 0) > 0 &&
+            this.hasPointerAim
+          ) {
+            _raycaster.setFromCamera(_mouse, this.camera);
+            if (_raycaster.ray.intersectPlane(_groundPlane, _aimPoint)) {
+              const adx = _aimPoint.x - remoteMeAim.x;
+              const adz = _aimPoint.z - remoteMeAim.z;
+              if (Math.hypot(adx, adz) > 0.12 && now - this.lastMartinsAimSend >= 50) {
+                this.lastMartinsAimSend = now;
+                this.crossplayClient.sendMartinsAim(adx, adz);
+              }
+            }
+          }
           if (this.pointerDown || this.keys['Space']) {
             this.castOrbFromInput();
           } else if (this.virtualAttackHeld) {
@@ -12775,6 +14194,20 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
         }
       } else {
         if (!deadLocked) {
+          if (
+            this.world.biel.character === 'martins' &&
+            (this.world.biel.martinsUltTimer ?? 0) > 0 &&
+            this.hasPointerAim
+          ) {
+            _raycaster.setFromCamera(_mouse, this.camera);
+            if (_raycaster.ray.intersectPlane(_groundPlane, _aimPoint)) {
+              const adx = _aimPoint.x - this.world.biel.x;
+              const adz = _aimPoint.z - this.world.biel.z;
+              if (Math.hypot(adx, adz) > 0.12) {
+                this.world.updateMartinsRodaAim(adx, adz);
+              }
+            }
+          }
           if (this.pointerDown || this.keys['Space']) {
             this.castOrbFromInput();
           } else if (this.virtualAttackHeld) {

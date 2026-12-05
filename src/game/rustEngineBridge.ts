@@ -3,12 +3,13 @@ import {
   BIEL_SKILL_ORDER,
   MAX_EQUIPPED_SKILLS,
   createInitialBielSkillCooldowns,
+  getEffectiveHeroSkillMeta,
   getHeroSkillMeta,
   isValidBielSkillId,
   sanitizeEquippedSkills,
   sanitizeUnlockedSkills,
 } from './bielSkills.ts';
-import { CHARACTERS } from './characters.ts';
+import { CHARACTERS, getCharacterForms } from './characters.ts';
 import type {
   ActiveBuff,
   ArcaneOrb,
@@ -19,6 +20,7 @@ import type {
   BielSkillCooldowns,
   BielSkillId,
   BielSkillRecastState,
+  CharacterFormMeta,
   CharacterId,
   CharacterState,
   ChestState,
@@ -36,6 +38,7 @@ import type {
   GameSavePayload,
   GroundDrop,
   HudSnapshot,
+  MartinsStrikeForm,
   NearbyChestHudInfo,
   NpcId,
   QuestStateMap,
@@ -50,6 +53,33 @@ export const FRANCIS_PASSIVE_ARMOR = 0.4;
 export const FRANCIS_MAX_GRANITE_STACKS = 5;
 export const FRANCIS_COLOSSUS_DURATION = 12.0;
 export const FRANCIS_EXHAUSTION_DURATION = 6.0;
+
+export const MARTINS_MAX_CADENCE_STACKS = 5;
+export const MARTINS_CADENCE_HOLD_DURATION = 4.0;
+export const MARTINS_CADENCE_WHIFF_HOLD = 1.8;
+export const MARTINS_CADENCE_DECAY_INTERVAL = 0.9;
+export const MARTINS_GUARD_DURATION = 2.2;
+export const MARTINS_GUARD_COUNTER_WINDOW = 3.0;
+export const MARTINS_STEP_REACH_BONUS = 1.75;
+export const MARTINS_STEP_REACH_DURATION = 4.0;
+export const MARTINS_RODA_DURATION = 2.15;
+export const MARTINS_RODA_STEP_INTERVAL = 0.26;
+
+export const TAIGA_MAX_ESSENCE = 100;
+export const TAIGA_ESSENCE_MELEE = 0.1;
+export const TAIGA_ESSENCE_RANGED = 0.05;
+export const TAIGA_ESSENCE_KILL = 0.25;
+export const TAIGA_ESSENCE_BOSS_BONUS = 0.05;
+export const TAIGA_Q_RECAST_WINDOW = 3.5;
+export const TAIGA_GUARD_DURATION = 3.5;
+export const TAIGA_GUARD_DR = 0.35;
+export const TAIGA_HUNT_MARK_DURATION = 6.0;
+export const TAIGA_ROAR_WINDUP_DURATION = 0.42;
+export const TAIGA_ROAR_STUN_DURATION = 1.15;
+export const TAIGA_LEAP_DURATION = 0.32;
+export const TAIGA_LEAP_KILL_MARK_DURATION = 3.0;
+export const TAIGA_PREDATOR_HASTE_DURATION = 4.0;
+export const TAIGA_PREDATOR_HASTE_MULT = 1.35;
 import {
   FOREST_ZONE_BOUNDS,
   getZoneFromCoords,
@@ -95,6 +125,7 @@ import {
   pointHitsStaticObstacle,
   resolveCityCollisions,
   resolveSewerStaticCollisions,
+  resolveTaigaLeapTrajectory,
   resolveZone1ActorObstacles,
   resolveZone2ActorObstacles,
   resolveZone3ActorObstacles,
@@ -288,6 +319,91 @@ export class RustMirroredGameWorld {
     dmg: number;
   } | null = null;
   private francisColossusDashHitIds: number[] = [];
+  private martinsCapoeira: {
+    nextStep: 2 | 3;
+    timer: number;
+    accelerated: boolean;
+    yaw: number;
+    hitCounts: Record<number, number>;
+    bonusGranted: boolean;
+    inSewer?: boolean;
+  } | null = null;
+  private martinsRoda: {
+    timer: number;
+    duration: number;
+    stepTimer: number;
+    stepIndex: number;
+    empowered: boolean;
+    yaw: number;
+    targetDx: number;
+    targetDz: number;
+    inSewer?: boolean;
+  } | null = null;
+  public taigaFireZones: Array<{
+    id: number;
+    ownerId: string;
+    x: number;
+    z: number;
+    radius: number;
+    remaining: number;
+    tickTimer: number;
+    dps: number;
+    inSewer?: boolean;
+  }> = [];
+  private taigaHitMarks = new Map<number, number>();
+  private taigaLeapMarks = new Map<number, { ttl: number; castId: number }>();
+  private taigaRefundedLeapCastIds = new Set<number>();
+  private taigaFlameDash: {
+    timer: number;
+    vx: number;
+    vz: number;
+    yaw: number;
+    hitIds: number[];
+    dmg: number;
+    trailTimer: number;
+    anyHit: boolean;
+    inSewer?: boolean;
+  } | null = null;
+  private taigaTigerQPending: {
+    timer: number;
+    yaw: number;
+    firstHitIds: number[];
+    dmg: number;
+    reach: number;
+    inSewer?: boolean;
+  } | null = null;
+  private taigaRoarPending: {
+    timer: number;
+    duration: number;
+    radius: number;
+    dmg: number;
+    durMult: number;
+    inSewer?: boolean;
+  } | null = null;
+  private taigaLeap: {
+    timer: number;
+    duration: number;
+    fromX: number;
+    fromZ: number;
+    toX: number;
+    toZ: number;
+    yaw: number;
+    radius: number;
+    dmg: number;
+    castId: number;
+    inSewer?: boolean;
+  } | null = null;
+  private taigaPredatorExec: {
+    targetId: number;
+    phase: 'pursuit' | 'slashes' | 'bite';
+    timer: number;
+    slashesLeft: number;
+    slashTimer: number;
+    dmg: number;
+    yaw: number;
+    durMult: number;
+    inSewer?: boolean;
+  } | null = null;
   private rngState = 0x5eedb1e1;
 
   constructor(character: CharacterId = 'biel', skipDefaultSpawns = false) {
@@ -339,6 +455,26 @@ export class RustMirroredGameWorld {
       francisMountainShield: 0,
       francisExhaustionTimer: 0,
       francisColossus: null,
+      martinsCadenceStacks: 0,
+      martinsCadenceTimer: 0,
+      martinsLastStrikeForm: 'soco',
+      martinsStepReachBuffTimer: 0,
+      martinsGuardTimer: 0,
+      martinsGuardBlocked: false,
+      martinsGuardCounterTimer: 0,
+      martinsCapoeiraStep: 0,
+      martinsUltTimer: 0,
+      martinsUltEmpowered: false,
+      taigaEssence: 0,
+      taigaTigerForm: false,
+      taigaQRecastTimer: 0,
+      taigaGuardTimer: 0,
+      taigaGuardShield: 0,
+      taigaGuardStoredEnergy: 0,
+      taigaRoarWindupTimer: 0,
+      taigaPredatorHasteTimer: 0,
+      taigaPredatorExecActive: false,
+      taigaLeapActive: false,
     };
 
     this.initChests();
@@ -487,6 +623,8 @@ export class RustMirroredGameWorld {
       this.recallFrancisColossus(false, true);
     }
     this.francisTectonicDash = null;
+    this.clearMartinsTransientStates();
+    this.clearTaigaTransientStates();
     const fromX = this.biel.x;
     const fromZ = this.biel.z;
     let toX = 0;
@@ -525,6 +663,8 @@ export class RustMirroredGameWorld {
       this.recallFrancisColossus(false, true);
     }
     this.francisTectonicDash = null;
+    this.clearMartinsTransientStates();
+    this.clearTaigaTransientStates();
     if (!this.biel.inSewer) {
       this.preSewerPos = { x: this.biel.x, z: this.biel.z };
     }
@@ -543,6 +683,8 @@ export class RustMirroredGameWorld {
       this.recallFrancisColossus(false, true);
     }
     this.francisTectonicDash = null;
+    this.clearMartinsTransientStates();
+    this.clearTaigaTransientStates();
     this.biel.inSewer = false;
     const [cx, cz] = resolveCityCollisions(
       this.preSewerPos.x,
@@ -639,6 +781,8 @@ export class RustMirroredGameWorld {
     this.biel.francisMountainShield = 0;
     this.biel.francisExhaustionTimer = 0;
     this.biel.francisColossus = null;
+    this.clearMartinsTransientStates(true);
+    this.clearTaigaTransientStates(true);
     this.orbs = [];
     this.bielPortals = [];
     this.bielAxiomZones = [];
@@ -648,9 +792,45 @@ export class RustMirroredGameWorld {
       delete enemy.bielTemporalMark;
       delete enemy.rootTimer;
       delete enemy.suspendTimer;
+      delete enemy.stunTimer;
+      delete enemy.taigaHuntMarkTimer;
+      delete enemy.taigaHuntMarkOwnerId;
       delete enemy.portalCooldown;
     }
     return true;
+  }
+
+  public getActiveCharacterFormMeta(): CharacterFormMeta {
+    const forms = getCharacterForms(this.biel.character);
+    if (this.biel.character === 'taiga' && forms.length >= 2) {
+      return this.biel.taigaTigerForm ? forms[1] : forms[0];
+    }
+    return forms[0];
+  }
+
+  public switchDevCharacterForm(formId: string): boolean {
+    if (!this.devTestMode) return false;
+    const forms = getCharacterForms(this.biel.character);
+    if (forms.length <= 1) return false;
+    const target = forms.find((f) => f.id === formId);
+    if (!target) return false;
+
+    if (this.biel.character === 'taiga') {
+      const wantTiger = target.id === 'tigre';
+      if (Boolean(this.biel.taigaTigerForm) === wantTiger) {
+        return true;
+      }
+      this.clearTaigaTransientStates(false);
+      this.biel.taigaTigerForm = wantTiger;
+      this.biel.taigaEssence = wantTiger ? 100 : 0;
+      this.biel.attackCooldown = 0;
+      this.biel.castAnimTimer = 0;
+      this.biel.comboStep = 0;
+      this.biel.comboResetTimer = 0;
+      return true;
+    }
+
+    return false;
   }
 
   public isNearAltar(x = this.biel.x, z = this.biel.z): boolean {
@@ -783,6 +963,26 @@ export class RustMirroredGameWorld {
     world.biel.francisExhaustionTimer = 0;
     world.biel.francisColossus = null;
     world.francisTectonicDash = null;
+    world.biel.martinsCadenceStacks = 0;
+    world.biel.martinsCadenceTimer = 0;
+    world.biel.martinsLastStrikeForm = 'soco';
+    world.biel.martinsStepReachBuffTimer = 0;
+    world.biel.martinsGuardTimer = 0;
+    world.biel.martinsGuardBlocked = false;
+    world.biel.martinsGuardCounterTimer = 0;
+    world.biel.martinsCapoeiraStep = 0;
+    world.biel.martinsUltTimer = 0;
+    world.biel.martinsUltEmpowered = false;
+    world.biel.taigaEssence = 0;
+    world.biel.taigaTigerForm = false;
+    world.biel.taigaQRecastTimer = 0;
+    world.biel.taigaGuardTimer = 0;
+    world.biel.taigaGuardShield = 0;
+    world.biel.taigaGuardStoredEnergy = 0;
+    world.biel.taigaRoarWindupTimer = 0;
+    world.biel.taigaPredatorHasteTimer = 0;
+    world.biel.taigaPredatorExecActive = false;
+    world.biel.taigaLeapActive = false;
     world.biel.returnPoint = save.returnPoint === 'cidade' ? 'cidade' : 'clareira';
     world.zone1BossDefeated = Boolean(save.zone1BossDefeated);
     world.zone2BossDefeated = Boolean(save.zone2BossDefeated);
@@ -852,15 +1052,72 @@ export class RustMirroredGameWorld {
     return this.biel.damage * (this.hasBuff('taverna') ? 1.15 : 1.0);
   }
 
+  private clearMartinsTransientStates(resetStacks = false): void {
+    this.martinsCapoeira = null;
+    this.martinsRoda = null;
+    this.biel.martinsCapoeiraStep = 0;
+    this.biel.martinsUltTimer = 0;
+    this.biel.martinsUltEmpowered = false;
+    this.biel.martinsGuardTimer = 0;
+    this.biel.martinsGuardBlocked = false;
+    this.biel.martinsGuardCounterTimer = 0;
+    this.biel.martinsStepReachBuffTimer = 0;
+    if (resetStacks) {
+      this.biel.martinsCadenceStacks = 0;
+      this.biel.martinsCadenceTimer = 0;
+      this.biel.martinsLastStrikeForm = 'soco';
+    }
+  }
+
+  private clearTaigaTransientStates(resetTransformation = false): void {
+    this.taigaFlameDash = null;
+    this.taigaTigerQPending = null;
+    this.taigaRoarPending = null;
+    this.taigaLeap = null;
+    this.taigaPredatorExec = null;
+    this.biel.taigaQRecastTimer = 0;
+    this.biel.taigaGuardTimer = 0;
+    this.biel.taigaGuardShield = 0;
+    this.biel.taigaGuardStoredEnergy = 0;
+    this.biel.taigaRoarWindupTimer = 0;
+    this.biel.taigaPredatorHasteTimer = 0;
+    this.biel.taigaPredatorExecActive = false;
+    this.biel.taigaLeapActive = false;
+    if (resetTransformation) {
+      this.biel.taigaEssence = 0;
+      this.biel.taigaTigerForm = false;
+      this.taigaFireZones = [];
+      this.taigaHitMarks.clear();
+      this.taigaLeapMarks.clear();
+      this.taigaRefundedLeapCastIds.clear();
+    }
+  }
+
   private getEffectiveSpeed(): number {
     const u = this.biel.upgrades;
+    const formSpeedMult = this.getActiveCharacterFormMeta().speedMultiplier;
     const base =
       this.biel.speed *
+      formSpeedMult *
       (1 + Math.min(0.25, u.aceleracao * 0.02)) *
       (this.hasBuff('taverna') ? 1.12 : 1.0);
     // Pele da Montanha (W): impede redução de velocidade por lentidão abaixo de 85%
     if (this.biel.character === 'francis' && (this.biel.francisMountainSkinTimer ?? 0) > 0) {
       return Math.max(base, base * 0.85);
+    }
+    if (this.biel.character === 'martins' && this.martinsRoda) {
+      return base * 1.15;
+    }
+    if (this.biel.character === 'martins' && (this.biel.martinsGuardTimer ?? 0) > 0) {
+      return base * 0.86;
+    }
+    if (this.biel.character === 'taiga') {
+      if ((this.biel.taigaRoarWindupTimer ?? 0) > 0) {
+        return base * 0.78;
+      }
+      if ((this.biel.taigaPredatorHasteTimer ?? 0) > 0) {
+        return base * TAIGA_PREDATOR_HASTE_MULT;
+      }
     }
     return base;
   }
@@ -887,7 +1144,11 @@ export class RustMirroredGameWorld {
       0.25,
       Math.pow(0.93, this.biel.upgrades.velocidadeDeAtaque),
     );
-    return this.biel.fireRate / intervalMult;
+    const cadenceBonus =
+      this.biel.character === 'martins'
+        ? 1 + (this.biel.martinsCadenceStacks ?? 0) * 0.08
+        : 1;
+    return (this.biel.fireRate * cadenceBonus) / intervalMult;
   }
 
   private getOrbSpeedMultiplier(): number {
@@ -919,19 +1180,20 @@ export class RustMirroredGameWorld {
     const cdrScale = this.getEffectiveCdrScale();
     const char = this.biel.character;
     const colActive = char === 'francis' && Boolean(this.biel.francisColossus?.active);
-    if (colActive) {
-      return {
-        bolaDeFogo: Number((4.0 * cdrScale).toFixed(1)),
-        estacaDeGelo: Number((6.5 * cdrScale).toFixed(1)),
-        laminaDeAgua: Number((5.5 * cdrScale).toFixed(1)),
-        chuvaDePedras: Number((getHeroSkillMeta(char, 'chuvaDePedras').cooldown * cdrScale).toFixed(1)),
-      };
-    }
+    const tigerForm = char === 'taiga' && Boolean(this.biel.taigaTigerForm);
     return {
-      bolaDeFogo: Number((getHeroSkillMeta(char, 'bolaDeFogo').cooldown * cdrScale).toFixed(1)),
-      estacaDeGelo: Number((getHeroSkillMeta(char, 'estacaDeGelo').cooldown * cdrScale).toFixed(1)),
-      laminaDeAgua: Number((getHeroSkillMeta(char, 'laminaDeAgua').cooldown * cdrScale).toFixed(1)),
-      chuvaDePedras: Number((getHeroSkillMeta(char, 'chuvaDePedras').cooldown * cdrScale).toFixed(1)),
+      bolaDeFogo: Number(
+        (getEffectiveHeroSkillMeta(char, 'bolaDeFogo', colActive, tigerForm).cooldown * cdrScale).toFixed(1),
+      ),
+      estacaDeGelo: Number(
+        (getEffectiveHeroSkillMeta(char, 'estacaDeGelo', colActive, tigerForm).cooldown * cdrScale).toFixed(1),
+      ),
+      laminaDeAgua: Number(
+        (getEffectiveHeroSkillMeta(char, 'laminaDeAgua', colActive, tigerForm).cooldown * cdrScale).toFixed(1),
+      ),
+      chuvaDePedras: Number(
+        (getEffectiveHeroSkillMeta(char, 'chuvaDePedras', colActive, tigerForm).cooldown * cdrScale).toFixed(1),
+      ),
     };
   }
 
@@ -985,7 +1247,15 @@ export class RustMirroredGameWorld {
   }
 
   public performDash(dirX = 0, dirZ = 0): boolean {
-    if (this.biel.francisColossus?.active || this.francisTectonicDash) return false;
+    if (
+      this.biel.francisColossus?.active ||
+      this.francisTectonicDash ||
+      this.taigaFlameDash ||
+      this.taigaLeap ||
+      this.taigaPredatorExec
+    ) {
+      return false;
+    }
     if ((this.biel.dashCooldown ?? 0) > 0) return false;
     const u = this.biel.upgrades;
     const len = Math.hypot(dirX, dirZ);
@@ -1167,17 +1437,42 @@ export class RustMirroredGameWorld {
       const isFrancis = this.biel.character === 'francis';
       const isBaldur = this.biel.character === 'baldur';
       const isMartins = this.biel.character === 'martins';
+      const isTaiga = this.biel.character === 'taiga';
+      const isTaigaTiger = isTaiga && Boolean(this.biel.taigaTigerForm);
+      const martinsReachBonus =
+        isMartins && (this.biel.martinsStepReachBuffTimer ?? 0) > 0
+          ? MARTINS_STEP_REACH_BONUS
+          : 0;
+      if (isMartins && martinsReachBonus > 0) {
+        this.biel.martinsStepReachBuffTimer = 0;
+      }
+      const martinsPrevForm: MartinsStrikeForm = this.biel.martinsLastStrikeForm ?? 'soco';
+      const martinsEmpoweredReady =
+        isMartins && (this.biel.martinsCadenceStacks ?? 0) >= MARTINS_MAX_CADENCE_STACKS;
+
       const reach =
-        (isFrancis ? 3.55 : isBaldur ? 3.35 : isMartins ? 3.05 : 3.15) *
-        (1 + u.alcance * 0.1) *
-        (1 + u.areaDeEfeito * 0.08) *
-        comboReachMult;
+        ((isFrancis
+          ? 3.55
+          : isBaldur
+            ? 3.35
+            : isMartins
+              ? 3.05
+              : isTaiga
+                ? isTaigaTiger
+                  ? 3.25
+                  : 3.45
+                : 3.15) *
+          (1 + u.alcance * 0.1) *
+          (1 + u.areaDeEfeito * 0.08) *
+          comboReachMult) +
+        martinsReachBonus;
       const knockback =
-        (isFrancis ? 1.35 : isBaldur ? 1.25 : isMartins ? 1.05 : 0.45) *
-        (nextStep === 3 ? 1.45 : nextStep === 2 ? 1.1 : 1.0);
+        (isFrancis ? 1.35 : isBaldur ? 1.25 : isMartins ? 1.05 : isTaiga ? 0.55 : 0.45) *
+        (nextStep === 3 ? 1.45 : nextStep === 2 ? 1.1 : 1.0) *
+        (martinsEmpoweredReady ? 1.25 : 1.0);
       const minDot = Math.max(
         -0.55,
-        (isFrancis ? -0.05 : isBaldur ? 0.05 : 0.15) -
+        (isFrancis ? -0.05 : isTaiga && !isTaigaTiger ? -0.15 : isBaldur ? 0.05 : 0.15) -
           u.areaDeEfeito * 0.06 -
           comboArcBonus,
       );
@@ -1195,14 +1490,33 @@ export class RustMirroredGameWorld {
             const dot =
               dist > 0.01 ? (dx / dist) * nx + (dz / dist) * nz : 1.0;
             if (dot >= minDot) {
-              const dealt = this.computeHitDamage(
-                enemy,
-                baseDmg * comboDmgMult * dmgScale,
-              );
+              let rawHitDmg = baseDmg * comboDmgMult * dmgScale;
+              let procMarkHeal = 0;
+              if (isTaigaTiger && (enemy.taigaHuntMarkTimer ?? 0) > 0) {
+                enemy.taigaHuntMarkTimer = 0;
+                enemy.taigaHuntMarkOwnerId = undefined;
+                rawHitDmg += baseDmg * 0.55 + Math.min(baseDmg * 2.2, enemy.maxHp * 0.04);
+                procMarkHeal = Math.max(10, Math.round(this.biel.maxHp * 0.07));
+                this.biel.hp = Math.min(this.biel.maxHp, this.biel.hp + procMarkHeal);
+                this.events.push({
+                  type: 'TaigaHuntMarkProc',
+                  x: enemy.x,
+                  z: enemy.z,
+                  heal: procMarkHeal,
+                  inSewer: enemy.inSewer,
+                });
+              }
+              const dealt = this.computeHitDamage(enemy, rawHitDmg);
               enemy.hp -= dealt;
               enemy.hitFlash = 1.0;
               this.applyLifesteal(dealt);
               this.applyEnemyDot(enemy);
+              if (isTaiga) {
+                this.recordTaigaEnemyDamage(
+                  enemy,
+                  TAIGA_ESSENCE_MELEE + (enemy.isBoss ? TAIGA_ESSENCE_BOSS_BONUS : 0),
+                );
+              }
               if (!(this.devTestMode && this.devEnemiesPassive)) {
                 const kbScale = enemy.isBoss ? 0.35 : 1.0;
                 enemy.x += nx * knockback * kbScale;
@@ -1220,10 +1534,44 @@ export class RustMirroredGameWorld {
         }
         return passHits;
       };
-      let hits = runMeleePass(1.0);
+      let hits = runMeleePass(martinsEmpoweredReady ? 1.55 : 1.0);
       if (doubleStrike) {
-        hits += runMeleePass(0.6);
+        hits += runMeleePass(martinsEmpoweredReady ? 0.85 : 0.6);
       }
+
+      // Passiva de Martins (Cadência Ancestral): acumula até 5 cargas, fortalece o golpe ao máximo e decai ao errar
+      if (isMartins) {
+        const nextForm: MartinsStrikeForm =
+          nextStep === 1 ? 'soco' : nextStep === 2 ? 'cotovelada' : 'chute';
+        if (martinsEmpoweredReady && hits > 0) {
+          this.biel.martinsCadenceStacks = 0;
+          this.biel.martinsCadenceTimer = 0;
+          const healAmt = Math.max(8, Math.round(this.biel.maxHp * 0.06));
+          this.biel.hp = Math.min(this.biel.maxHp, this.biel.hp + healAmt);
+          this.events.push({
+            type: 'MartinsEmpoweredHit',
+            form: martinsPrevForm,
+            x: this.biel.x + nx * 1.4,
+            z: this.biel.z + nz * 1.4,
+            yaw,
+            heal: healAmt,
+            inSewer: this.biel.inSewer,
+          });
+        } else if (hits > 0) {
+          this.biel.martinsCadenceStacks = Math.min(
+            MARTINS_MAX_CADENCE_STACKS,
+            (this.biel.martinsCadenceStacks ?? 0) + 1,
+          );
+          this.biel.martinsCadenceTimer = MARTINS_CADENCE_HOLD_DURATION;
+        } else if ((this.biel.martinsCadenceStacks ?? 0) > 0) {
+          this.biel.martinsCadenceTimer = Math.min(
+            this.biel.martinsCadenceTimer ?? MARTINS_CADENCE_HOLD_DURATION,
+            MARTINS_CADENCE_WHIFF_HOLD,
+          );
+        }
+        this.biel.martinsLastStrikeForm = nextForm;
+      }
+
       // Passiva de Francis (Coração de Granito): 5 fragmentos fortalecem próximo ataque e curam
       if (
         isFrancis &&
@@ -1306,6 +1654,8 @@ export class RustMirroredGameWorld {
       this.recallFrancisColossus(false, true);
     }
     this.francisTectonicDash = null;
+    this.clearMartinsTransientStates();
+    this.clearTaigaTransientStates();
     const fromX = this.biel.x;
     const fromZ = this.biel.z;
     const toX =
@@ -1541,6 +1891,37 @@ export class RustMirroredGameWorld {
         francisColossusRemaining: col?.active ? Number(Math.max(0, col.timer).toFixed(1)) : undefined,
       };
     }
+    if (this.biel.character === 'martins') {
+      return {
+        seedActive: false,
+        portalAwaitingB: false,
+        temporalActive: false,
+        martinsCapoeiraStep: this.martinsCapoeira ? this.martinsCapoeira.nextStep : 0,
+        martinsGuardCounterReady:
+          Boolean(this.biel.martinsGuardBlocked) &&
+          (this.biel.martinsGuardCounterTimer ?? 0) > 0,
+        martinsUltActive: Boolean(this.martinsRoda),
+      };
+    }
+    if (this.biel.character === 'taiga') {
+      const qTimer = this.biel.taigaQRecastTimer ?? 0;
+      const wTimer = this.biel.taigaGuardTimer ?? 0;
+      const wShield = this.biel.taigaGuardShield ?? 0;
+      return {
+        seedActive: false,
+        portalAwaitingB: false,
+        temporalActive: false,
+        taigaQRecastActive: !this.biel.taigaTigerForm && qTimer > 0,
+        taigaQRecastRemaining:
+          !this.biel.taigaTigerForm && qTimer > 0 ? Number(qTimer.toFixed(1)) : undefined,
+        taigaGuardActive: !this.biel.taigaTigerForm && wTimer > 0 && wShield > 0,
+        taigaGuardRemaining:
+          !this.biel.taigaTigerForm && wTimer > 0 && wShield > 0
+            ? Number(wTimer.toFixed(1))
+            : undefined,
+        taigaTigerForm: Boolean(this.biel.taigaTigerForm),
+      };
+    }
     if (this.biel.character !== 'biel') {
       return { seedActive: false, portalAwaitingB: false, temporalActive: false };
     }
@@ -1566,6 +1947,169 @@ export class RustMirroredGameWorld {
       temporalActive: temporalRemaining > 0,
       temporalRemaining: temporalRemaining > 0 ? Number(temporalRemaining.toFixed(1)) : undefined,
     };
+  }
+
+  public updateMartinsRodaAim(dirX: number, dirZ: number): void {
+    if (this.biel.character !== 'martins' || !this.martinsRoda) return;
+    const len = Math.hypot(dirX, dirZ);
+    if (len < 0.001) return;
+    const nx = dirX / len;
+    const nz = dirZ / len;
+    this.martinsRoda.targetDx = nx;
+    this.martinsRoda.targetDz = nz;
+    this.martinsRoda.yaw = Math.atan2(nx, nz);
+    this.biel.yaw = this.martinsRoda.yaw;
+  }
+
+  public applyPlayerCrowdControl(_kind?: string): boolean {
+    if ((this.biel.invulnTimer ?? 0) > 0) return false;
+    if (this.biel.character === 'martins' && this.martinsRoda) {
+      this.martinsRoda = null;
+      this.biel.martinsUltTimer = 0;
+      this.biel.martinsUltEmpowered = false;
+      this.events.push({
+        type: 'MartinsRodaInterrupted',
+        x: this.biel.x,
+        z: this.biel.z,
+        inSewer: this.biel.inSewer,
+      });
+      return true;
+    }
+    return false;
+  }
+
+  private executeMartinsCapoeiraStep(
+    step: 1 | 2 | 3,
+    yaw: number,
+    accelerated: boolean,
+    hitCounts: Record<number, number>,
+    alreadyBonusGranted: boolean,
+  ): boolean {
+    const u = this.biel.upgrades;
+    const areaMult = 1 + u.areaDeEfeito * 0.12;
+    const nx = Math.sin(yaw);
+    const nz = Math.cos(yaw);
+    const dmgBase = this.getEffectiveBaseDamage() * 1.12;
+    const stepDmgMult = step === 1 ? 0.85 : step === 2 ? 1.32 : 1.2;
+    const reach = (step === 1 ? 2.95 : step === 2 ? 3.15 : 3.2) * (1 + u.alcance * 0.1);
+    const aoeRadius = (step === 3 ? 2.7 : 1.8) * areaMult;
+    const impactX = this.biel.x + nx * (step === 3 ? 1.35 : 1.05);
+    const impactZ = this.biel.z + nz * (step === 3 ? 1.35 : 1.05);
+
+    this.biel.yaw = yaw;
+    this.biel.castAnimTimer = accelerated ? 0.22 : 0.3;
+    this.biel.martinsLastStrikeForm =
+      step === 1 ? 'soco' : step === 2 ? 'cotovelada' : 'chute';
+
+    let bonusGranted = alreadyBonusGranted;
+    for (const enemy of this.enemies) {
+      if (enemy.hp <= 0 || Boolean(enemy.inSewer) !== Boolean(this.biel.inSewer)) continue;
+      const dx = enemy.x - this.biel.x;
+      const dz = enemy.z - this.biel.z;
+      const distPlayer = Math.hypot(dx, dz);
+      const distImpact = Math.hypot(enemy.x - impactX, enemy.z - impactZ);
+      let hit = false;
+      if (step === 3) {
+        hit = distImpact <= aoeRadius + enemy.radius || distPlayer <= reach + enemy.radius * 0.5;
+      } else {
+        const dot = distPlayer > 0.01 ? (dx / distPlayer) * nx + (dz / distPlayer) * nz : 1.0;
+        hit = distPlayer <= reach + enemy.radius && dot >= 0.05;
+      }
+      if (!hit) continue;
+      const dealt = this.computeHitDamage(enemy, dmgBase * stepDmgMult);
+      enemy.hp -= dealt;
+      enemy.hitFlash = 1.0;
+      this.applyLifesteal(dealt);
+      this.applyEnemyDot(enemy);
+      if (step === 3 && !(this.devTestMode && this.devEnemiesPassive)) {
+        const kb = enemy.isBoss ? 0.45 : 1.55;
+        const kLen = Math.max(0.05, Math.hypot(enemy.x - this.biel.x, enemy.z - this.biel.z));
+        enemy.x += ((enemy.x - this.biel.x) / kLen) * kb;
+        enemy.z += ((enemy.z - this.biel.z) / kLen) * kb;
+      }
+      hitCounts[enemy.id] = (hitCounts[enemy.id] ?? 0) + 1;
+      if (!bonusGranted && hitCounts[enemy.id] >= 3) {
+        bonusGranted = true;
+        this.biel.martinsCadenceStacks = Math.min(
+          MARTINS_MAX_CADENCE_STACKS,
+          (this.biel.martinsCadenceStacks ?? 0) + 1,
+        );
+        this.biel.martinsCadenceTimer = MARTINS_CADENCE_HOLD_DURATION;
+      }
+      this.events.push({ type: 'EnemyHit', x: enemy.x, z: enemy.z, inSewer: enemy.inSewer });
+    }
+
+    this.events.push({
+      type: 'MartinsCapoeiraStrike',
+      step,
+      x: impactX,
+      z: impactZ,
+      yaw,
+      radius: step === 3 ? aoeRadius : reach,
+      accelerated,
+      inSewer: this.biel.inSewer,
+    });
+    return bonusGranted;
+  }
+
+  private executeMartinsRodaStep(stepIndex: number, isFinal: boolean): void {
+    const roda = this.martinsRoda;
+    if (!roda) return;
+    const u = this.biel.upgrades;
+    const areaMult = 1 + u.areaDeEfeito * 0.12;
+    const empowered = roda.empowered;
+    const yaw = roda.yaw;
+    const nx = Math.sin(yaw);
+    const nz = Math.cos(yaw);
+    const baseDmg = this.getEffectiveBaseDamage() * 1.12;
+
+    const cycleKinds: Array<'soco' | 'cotovelada' | 'joelhada' | 'chute'> = [
+      'soco',
+      'cotovelada',
+      'joelhada',
+      'chute',
+    ];
+    const kind = isFinal ? 'final' : cycleKinds[stepIndex % cycleKinds.length];
+    const radius = isFinal
+      ? (empowered ? 5.2 : 3.8) * areaMult
+      : 3.15 * areaMult;
+    const dmg = isFinal
+      ? baseDmg * (empowered ? 2.25 : 1.38)
+      : baseDmg * 0.56;
+
+    const hitCenterX = isFinal ? this.biel.x + nx * 0.9 : this.biel.x + nx * 0.65;
+    const hitCenterZ = isFinal ? this.biel.z + nz * 0.9 : this.biel.z + nz * 0.65;
+
+    for (const enemy of this.enemies) {
+      if (enemy.hp <= 0 || Boolean(enemy.inSewer) !== Boolean(this.biel.inSewer)) continue;
+      const d = Math.hypot(enemy.x - hitCenterX, enemy.z - hitCenterZ);
+      if (d <= radius + enemy.radius) {
+        const dealt = this.computeHitDamage(enemy, dmg);
+        enemy.hp -= dealt;
+        enemy.hitFlash = 1.0;
+        this.applyLifesteal(dealt);
+        this.applyEnemyDot(enemy);
+        if (!(this.devTestMode && this.devEnemiesPassive)) {
+          const kb = isFinal ? (enemy.isBoss ? 0.55 : 2.0) : (enemy.isBoss ? 0.1 : 0.35);
+          const kLen = Math.max(0.05, Math.hypot(enemy.x - this.biel.x, enemy.z - this.biel.z));
+          enemy.x += ((enemy.x - this.biel.x) / kLen) * kb;
+          enemy.z += ((enemy.z - this.biel.z) / kLen) * kb;
+        }
+        this.events.push({ type: 'EnemyHit', x: enemy.x, z: enemy.z, inSewer: enemy.inSewer });
+      }
+    }
+
+    this.events.push({
+      type: 'MartinsRodaStep',
+      step: stepIndex,
+      kind,
+      x: hitCenterX,
+      z: hitCenterZ,
+      yaw,
+      radius,
+      empowered,
+      inSewer: this.biel.inSewer,
+    });
   }
 
   private triggerFrancisMountainShatter(): void {
@@ -1660,6 +2204,256 @@ export class RustMirroredGameWorld {
         inSewer: this.biel.inSewer,
       });
     }
+  }
+
+  private grantTaigaEssence(amount: number): void {
+    if (this.biel.character !== 'taiga' || this.biel.taigaTigerForm || amount <= 0) {
+      return;
+    }
+    const next = Math.min(TAIGA_MAX_ESSENCE, (this.biel.taigaEssence ?? 0) + amount);
+    this.biel.taigaEssence = next;
+    if (next >= TAIGA_MAX_ESSENCE) {
+      this.biel.taigaTigerForm = true;
+      this.taigaFlameDash = null;
+      this.biel.taigaQRecastTimer = 0;
+      this.biel.taigaGuardTimer = 0;
+      this.biel.taigaGuardShield = 0;
+      this.biel.taigaGuardStoredEnergy = 0;
+      if (this.biel.bielSkillCooldowns) {
+        this.biel.bielSkillCooldowns.bolaDeFogo = 0;
+        this.biel.bielSkillCooldowns.estacaDeGelo = 0;
+        this.biel.bielSkillCooldowns.laminaDeAgua = 0;
+      }
+      this.events.push({
+        type: 'TaigaTransformed',
+        x: this.biel.x,
+        z: this.biel.z,
+        inSewer: this.biel.inSewer,
+      });
+    }
+  }
+
+  private recordTaigaEnemyDamage(enemy: EnemyState, essenceAmount: number): void {
+    if (this.biel.character !== 'taiga') return;
+    this.taigaHitMarks.set(enemy.id, 5.0);
+    if (!this.biel.taigaTigerForm && essenceAmount > 0) {
+      this.grantTaigaEssence(essenceAmount);
+    }
+  }
+
+  private detonateTaigaGuardianBlessing(): void {
+    if (this.biel.character !== 'taiga') return;
+    const u = this.biel.upgrades;
+    const areaMult = 1 + u.areaDeEfeito * 0.12;
+    const durMult = 1 + u.duracao * 0.12;
+    const stored = this.biel.taigaGuardStoredEnergy ?? 0;
+    this.biel.taigaGuardTimer = 0;
+    this.biel.taigaGuardShield = 0;
+    this.biel.taigaGuardStoredEnergy = 0;
+
+    if (!this.biel.bielSkillCooldowns) {
+      this.biel.bielSkillCooldowns = createInitialBielSkillCooldowns();
+    }
+    this.biel.bielSkillCooldowns.estacaDeGelo = this.getBielSkillMaxCooldowns().estacaDeGelo;
+
+    const radius = 4.15 * areaMult;
+    const baseDmg = this.getEffectiveBaseDamage();
+    const blastDmg = baseDmg * 0.95 + stored * 1.15;
+
+    for (const enemy of this.enemies) {
+      if (enemy.hp <= 0 || Boolean(enemy.inSewer) !== Boolean(this.biel.inSewer)) continue;
+      const d = Math.hypot(enemy.x - this.biel.x, enemy.z - this.biel.z);
+      if (d <= radius + enemy.radius) {
+        const dealt = this.computeHitDamage(enemy, blastDmg);
+        enemy.hp -= dealt;
+        enemy.hitFlash = 1.0;
+        enemy.slowTimer = Math.max(enemy.slowTimer ?? 0, 1.2 * durMult);
+        this.applyLifesteal(dealt);
+        this.applyEnemyDot(enemy);
+        this.recordTaigaEnemyDamage(
+          enemy,
+          d <= 3.6 + enemy.radius
+            ? TAIGA_ESSENCE_MELEE
+            : TAIGA_ESSENCE_RANGED,
+        );
+        this.events.push({ type: 'EnemyHit', x: enemy.x, z: enemy.z, inSewer: enemy.inSewer });
+      }
+    }
+
+    this.events.push({
+      type: 'TaigaGuardianBlast',
+      x: this.biel.x,
+      z: this.biel.z,
+      radius,
+      storedEnergy: Math.round(stored),
+      inSewer: this.biel.inSewer,
+    });
+  }
+
+  private executeTaigaTigerQStep(
+    step: 1 | 2,
+    yaw: number,
+    dmg: number,
+    reach: number,
+    firstHitIds: number[],
+  ): void {
+    const nx = Math.sin(yaw);
+    const nz = Math.cos(yaw);
+    const durMult = 1 + this.biel.upgrades.duracao * 0.12;
+    this.biel.yaw = yaw;
+    this.biel.castAnimTimer = 0.24;
+
+    let markedCount = 0;
+    const hitMult = step === 1 ? 0.88 : 1.18;
+    for (const enemy of this.enemies) {
+      if (enemy.hp <= 0 || Boolean(enemy.inSewer) !== Boolean(this.biel.inSewer)) continue;
+      const dx = enemy.x - this.biel.x;
+      const dz = enemy.z - this.biel.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist <= reach + enemy.radius) {
+        const dot = dist > 0.01 ? (dx / dist) * nx + (dz / dist) * nz : 1.0;
+        if (dot >= -0.15) {
+          const dealt = this.computeHitDamage(enemy, dmg * hitMult);
+          enemy.hp -= dealt;
+          enemy.hitFlash = 1.0;
+          this.applyLifesteal(dealt);
+          this.applyEnemyDot(enemy);
+          this.recordTaigaEnemyDamage(enemy, 0);
+          if (step === 1) {
+            if (!firstHitIds.includes(enemy.id)) {
+              firstHitIds.push(enemy.id);
+            }
+          } else if (firstHitIds.includes(enemy.id)) {
+            enemy.taigaHuntMarkTimer = Math.max(
+              enemy.taigaHuntMarkTimer ?? 0,
+              TAIGA_HUNT_MARK_DURATION * durMult,
+            );
+            enemy.taigaHuntMarkOwnerId = 'local';
+            markedCount += 1;
+          }
+          this.events.push({ type: 'EnemyHit', x: enemy.x, z: enemy.z, inSewer: enemy.inSewer });
+        }
+      }
+    }
+
+    this.events.push({
+      type: 'TaigaTigerClaw',
+      step,
+      x: this.biel.x + nx * 1.15,
+      z: this.biel.z + nz * 1.15,
+      yaw,
+      radius: reach,
+      markedCount: step === 2 ? markedCount : undefined,
+      inSewer: this.biel.inSewer,
+    });
+  }
+
+  private executeTaigaTigerRoarBlast(): void {
+    const roar = this.taigaRoarPending;
+    if (!roar) return;
+    this.taigaRoarPending = null;
+    this.biel.taigaRoarWindupTimer = 0;
+    this.biel.castAnimTimer = 0.34;
+
+    for (const enemy of this.enemies) {
+      if (enemy.hp <= 0 || Boolean(enemy.inSewer) !== Boolean(roar.inSewer)) continue;
+      const d = Math.hypot(enemy.x - this.biel.x, enemy.z - this.biel.z);
+      if (d <= roar.radius + enemy.radius) {
+        const dealt = this.computeHitDamage(enemy, roar.dmg * 1.42);
+        enemy.hp -= dealt;
+        enemy.hitFlash = 1.0;
+        enemy.stunTimer = Math.max(
+          enemy.stunTimer ?? 0,
+          TAIGA_ROAR_STUN_DURATION * roar.durMult,
+        );
+        enemy.taigaHuntMarkTimer = Math.max(
+          enemy.taigaHuntMarkTimer ?? 0,
+          TAIGA_HUNT_MARK_DURATION * roar.durMult,
+        );
+        enemy.taigaHuntMarkOwnerId = 'local';
+        this.applyLifesteal(dealt);
+        this.applyEnemyDot(enemy);
+        this.recordTaigaEnemyDamage(enemy, 0);
+        this.events.push({ type: 'EnemyHit', x: enemy.x, z: enemy.z, inSewer: enemy.inSewer });
+      }
+    }
+
+    this.events.push({
+      type: 'TaigaRoarBlast',
+      x: this.biel.x,
+      z: this.biel.z,
+      radius: roar.radius,
+      inSewer: roar.inSewer,
+    });
+  }
+
+  private finishTaigaHunterLeap(): void {
+    const leap = this.taigaLeap;
+    if (!leap) return;
+    this.taigaLeap = null;
+    this.biel.taigaLeapActive = false;
+    this.biel.x = leap.toX;
+    this.biel.z = leap.toZ;
+    this.biel.velX = 0;
+    this.biel.velZ = 0;
+    this.biel.castAnimTimer = 0.25;
+
+    let hitMarked = false;
+    let killedAny = false;
+    for (const enemy of this.enemies) {
+      if (enemy.hp <= 0 || Boolean(enemy.inSewer) !== Boolean(leap.inSewer)) continue;
+      const d = Math.hypot(enemy.x - leap.toX, enemy.z - leap.toZ);
+      if (d <= leap.radius + enemy.radius) {
+        const isMarked = (enemy.taigaHuntMarkTimer ?? 0) > 0;
+        if (isMarked) hitMarked = true;
+        const dmgMult = isMarked ? 1.35 * 1.45 : 1.35;
+        const dealt = this.computeHitDamage(enemy, leap.dmg * dmgMult);
+        enemy.hp -= dealt;
+        enemy.hitFlash = 1.0;
+        this.applyLifesteal(dealt);
+        this.applyEnemyDot(enemy);
+        this.recordTaigaEnemyDamage(enemy, 0);
+        this.taigaLeapMarks.set(enemy.id, {
+          ttl: TAIGA_LEAP_KILL_MARK_DURATION,
+          castId: leap.castId,
+        });
+        if (enemy.hp <= 0) killedAny = true;
+        this.events.push({ type: 'EnemyHit', x: enemy.x, z: enemy.z, inSewer: enemy.inSewer });
+      }
+    }
+
+    this.events.push({
+      type: 'TaigaHunterLeapImpact',
+      x: leap.toX,
+      z: leap.toZ,
+      radius: leap.radius,
+      hitMarked,
+      inSewer: leap.inSewer,
+    });
+
+    if (killedAny && !this.taigaRefundedLeapCastIds.has(leap.castId)) {
+      this.taigaRefundedLeapCastIds.add(leap.castId);
+      if (this.biel.bielSkillCooldowns) {
+        this.biel.bielSkillCooldowns.laminaDeAgua = Number(
+          (this.biel.bielSkillCooldowns.laminaDeAgua * 0.3).toFixed(1),
+        );
+      }
+      this.events.push({
+        type: 'TaigaLeapReset',
+        x: leap.toX,
+        z: leap.toZ,
+        inSewer: leap.inSewer,
+      });
+    }
+  }
+
+  private triggerTaigaPredatorKillReward(durMult: number): void {
+    const healAmt = Math.max(22, Math.round(this.biel.maxHp * 0.18));
+    this.biel.hp = Math.min(this.biel.maxHp, this.biel.hp + healAmt);
+    this.biel.taigaPredatorHasteTimer = Math.max(
+      this.biel.taigaPredatorHasteTimer ?? 0,
+      TAIGA_PREDATOR_HASTE_DURATION * durMult,
+    );
   }
 
   private germinateBielSeed(
@@ -2485,6 +3279,720 @@ export class RustMirroredGameWorld {
       return true;
     }
 
+    if (char === 'martins') {
+      if (skill === 'bolaDeFogo') {
+        // Q — Sequência de Capoeira (recast acelera o próximo golpe)
+        if (this.martinsCapoeira) {
+          const cap = this.martinsCapoeira;
+          const execStep = cap.nextStep;
+          cap.yaw = yaw;
+          cap.accelerated = true;
+          cap.bonusGranted = this.executeMartinsCapoeiraStep(
+            execStep,
+            yaw,
+            true,
+            cap.hitCounts,
+            cap.bonusGranted,
+          );
+          if (execStep === 2) {
+            cap.nextStep = 3;
+            cap.timer = 0.14;
+            this.biel.martinsCapoeiraStep = 2;
+          } else {
+            this.martinsCapoeira = null;
+            this.biel.martinsCapoeiraStep = 0;
+          }
+          this.events.push({
+            type: 'BielSkillCast',
+            skill,
+            character: char,
+            variant: 'recast',
+            x: this.biel.x,
+            z: this.biel.z,
+            targetX: this.biel.x + nx * 3.0,
+            targetZ: this.biel.z + nz * 3.0,
+            yaw,
+            inSewer: this.biel.inSewer,
+          });
+          return true;
+        }
+        if ((this.biel.bielSkillCooldowns[skill] ?? 0) > 0) return false;
+        this.biel.bielSkillCooldowns[skill] = this.getBielSkillMaxCooldowns()[skill];
+        const hitCounts: Record<number, number> = {};
+        const bonusGranted = this.executeMartinsCapoeiraStep(1, yaw, false, hitCounts, false);
+        this.martinsCapoeira = {
+          nextStep: 2,
+          timer: 0.26,
+          accelerated: false,
+          yaw,
+          hitCounts,
+          bonusGranted,
+          inSewer: this.biel.inSewer,
+        };
+        this.biel.martinsCapoeiraStep = 1;
+        this.events.push({
+          type: 'BielSkillCast',
+          skill,
+          character: char,
+          variant: 'cast',
+          x: this.biel.x,
+          z: this.biel.z,
+          targetX: this.biel.x + nx * 3.0,
+          targetZ: this.biel.z + nz * 3.0,
+          yaw,
+          inSewer: this.biel.inSewer,
+        });
+        return true;
+      }
+
+      if (skill === 'estacaDeGelo') {
+        // W — Guarda de Ferro + Contra-ataque em reativação
+        const counterReady =
+          Boolean(this.biel.martinsGuardBlocked) &&
+          (this.biel.martinsGuardCounterTimer ?? 0) > 0;
+        if (counterReady) {
+          this.biel.martinsGuardTimer = 0;
+          this.biel.martinsGuardBlocked = false;
+          this.biel.martinsGuardCounterTimer = 0;
+          this.biel.yaw = yaw;
+          this.biel.castAnimTimer = 0.48;
+          this.biel.martinsLastStrikeForm = 'soco';
+          const reach = 3.55 * (1 + u.alcance * 0.1) * areaMult;
+          let counterHits = 0;
+          for (const enemy of this.enemies) {
+            if (enemy.hp <= 0 || Boolean(enemy.inSewer) !== Boolean(this.biel.inSewer)) continue;
+            const dx = enemy.x - this.biel.x;
+            const dz = enemy.z - this.biel.z;
+            const d = Math.hypot(dx, dz);
+            const dot = d > 0.01 ? (dx / d) * nx + (dz / d) * nz : 1.0;
+            if (d <= reach + enemy.radius && dot >= -0.05) {
+              const dealt = this.computeHitDamage(enemy, dmg * 2.15);
+              enemy.hp -= dealt;
+              enemy.hitFlash = 1.0;
+              this.applyLifesteal(dealt);
+              this.applyEnemyDot(enemy);
+              if (!(this.devTestMode && this.devEnemiesPassive)) {
+                const kb = enemy.isBoss ? 0.55 : 1.75;
+                enemy.x += nx * kb;
+                enemy.z += nz * kb;
+              }
+              counterHits += 1;
+              this.events.push({ type: 'EnemyHit', x: enemy.x, z: enemy.z, inSewer: enemy.inSewer });
+            }
+          }
+          if (counterHits > 0) {
+            this.biel.martinsCadenceStacks = Math.min(
+              MARTINS_MAX_CADENCE_STACKS,
+              (this.biel.martinsCadenceStacks ?? 0) + 2,
+            );
+            this.biel.martinsCadenceTimer = MARTINS_CADENCE_HOLD_DURATION;
+          }
+          this.events.push({
+            type: 'MartinsGuardCounter',
+            x: this.biel.x + nx * 1.25,
+            z: this.biel.z + nz * 1.25,
+            yaw,
+            radius: reach,
+            inSewer: this.biel.inSewer,
+          });
+          this.events.push({
+            type: 'BielSkillCast',
+            skill,
+            character: char,
+            variant: 'recast',
+            x: this.biel.x,
+            z: this.biel.z,
+            targetX: this.biel.x + nx * reach,
+            targetZ: this.biel.z + nz * reach,
+            yaw,
+            radius: reach,
+            inSewer: this.biel.inSewer,
+          });
+          return true;
+        }
+        if ((this.biel.bielSkillCooldowns[skill] ?? 0) > 0) return false;
+        this.biel.bielSkillCooldowns[skill] = this.getBielSkillMaxCooldowns()[skill];
+        this.biel.yaw = yaw;
+        this.biel.castAnimTimer = 0.36;
+        const guardDur = MARTINS_GUARD_DURATION * durMult;
+        this.biel.martinsGuardTimer = guardDur;
+        this.biel.martinsGuardBlocked = false;
+        this.biel.martinsGuardCounterTimer = 0;
+        this.events.push({
+          type: 'BielSkillCast',
+          skill,
+          character: char,
+          variant: 'cast',
+          x: this.biel.x,
+          z: this.biel.z,
+          targetX: this.biel.x + nx * 2.2,
+          targetZ: this.biel.z + nz * 2.2,
+          yaw,
+          duration: guardDur,
+          inSewer: this.biel.inSewer,
+        });
+        return true;
+      }
+
+      if (skill === 'laminaDeAgua') {
+        // E — Passo Entre Mundos (único teleporte de Martins)
+        if ((this.biel.bielSkillCooldowns[skill] ?? 0) > 0) return false;
+        this.biel.bielSkillCooldowns[skill] = this.getBielSkillMaxCooldowns()[skill];
+        this.biel.yaw = yaw;
+        this.biel.castAnimTimer = 0.42;
+        const maxDist = 8.5 * rangeMult;
+        const dist =
+          targetDist !== undefined
+            ? Math.min(maxDist, Math.max(1.2, targetDist))
+            : Math.min(maxDist, 6.2);
+        const fromX = this.biel.x;
+        const fromZ = this.biel.z;
+        const [toX, toZ] = this.constrainPosition(fromX + nx * dist, fromZ + nz * dist);
+        this.biel.x = toX;
+        this.biel.z = toZ;
+        this.biel.velX = 0;
+        this.biel.velZ = 0;
+
+        const waveRadius = 3.2 * areaMult;
+        let nearEnemy = false;
+        for (const enemy of this.enemies) {
+          if (enemy.hp <= 0 || Boolean(enemy.inSewer) !== Boolean(this.biel.inSewer)) continue;
+          const d = Math.hypot(enemy.x - toX, enemy.z - toZ);
+          if (d <= waveRadius + enemy.radius) {
+            const dealt = this.computeHitDamage(enemy, dmg * 0.72);
+            enemy.hp -= dealt;
+            enemy.hitFlash = 1.0;
+            this.applyLifesteal(dealt);
+            this.events.push({ type: 'EnemyHit', x: enemy.x, z: enemy.z, inSewer: enemy.inSewer });
+          }
+          if (d <= 4.8 * areaMult + enemy.radius) {
+            nearEnemy = true;
+          }
+        }
+        if (nearEnemy) {
+          this.biel.martinsStepReachBuffTimer = MARTINS_STEP_REACH_DURATION * durMult;
+        }
+        // Preserva cargas existentes (inclusive 5 cargas para ataque fortalecido imediato)
+        if ((this.biel.martinsCadenceStacks ?? 0) > 0) {
+          this.biel.martinsCadenceTimer = Math.max(
+            this.biel.martinsCadenceTimer ?? 0,
+            MARTINS_CADENCE_HOLD_DURATION,
+          );
+        }
+
+        this.events.push({
+          type: 'MartinsWorldStep',
+          fromX,
+          fromZ,
+          toX,
+          toZ,
+          yaw,
+          waveRadius,
+          rangeBuffed: nearEnemy,
+          inSewer: this.biel.inSewer,
+        });
+        this.events.push({
+          type: 'BielSkillCast',
+          skill,
+          character: char,
+          variant: 'cast',
+          x: fromX,
+          z: fromZ,
+          targetX: toX,
+          targetZ: toZ,
+          yaw,
+          radius: waveRadius,
+          inSewer: this.biel.inSewer,
+        });
+        return true;
+      }
+
+      // R — Roda de Combate
+      if ((this.biel.bielSkillCooldowns[skill] ?? 0) > 0) return false;
+      this.biel.bielSkillCooldowns[skill] = this.getBielSkillMaxCooldowns()[skill];
+      this.biel.yaw = yaw;
+      this.biel.castAnimTimer = 0.55;
+      const empowered =
+        (this.biel.martinsCadenceStacks ?? 0) >= MARTINS_MAX_CADENCE_STACKS;
+      const duration = MARTINS_RODA_DURATION * durMult;
+      this.martinsRoda = {
+        timer: duration,
+        duration,
+        stepTimer: 0.04,
+        stepIndex: 0,
+        empowered,
+        yaw,
+        targetDx: nx,
+        targetDz: nz,
+        inSewer: this.biel.inSewer,
+      };
+      this.biel.martinsUltTimer = duration;
+      this.biel.martinsUltEmpowered = empowered;
+      this.events.push({
+        type: 'BielSkillCast',
+        skill,
+        character: char,
+        variant: 'cast',
+        x: this.biel.x,
+        z: this.biel.z,
+        targetX: this.biel.x + nx * 3.8,
+        targetZ: this.biel.z + nz * 3.8,
+        yaw,
+        radius: (empowered ? 5.2 : 3.8) * areaMult,
+        duration,
+        inSewer: this.biel.inSewer,
+      });
+      return true;
+    }
+
+    if (char === 'taiga') {
+      const tigerForm = Boolean(this.biel.taigaTigerForm);
+      const maxCds = this.getBielSkillMaxCooldowns();
+      const baseDmg = this.getEffectiveBaseDamage();
+
+      if (!tigerForm) {
+        if (skill === 'bolaDeFogo') {
+          // Forma Humana Q — Corte Incandescente
+          const recastReady = (this.biel.taigaQRecastTimer ?? 0) > 0;
+          if (!recastReady && (this.biel.bielSkillCooldowns[skill] ?? 0) > 0) return false;
+          const step: 1 | 2 = recastReady ? 2 : 1;
+          if (recastReady) {
+            this.biel.taigaQRecastTimer = 0;
+            this.biel.bielSkillCooldowns[skill] = maxCds[skill];
+          } else {
+            this.biel.taigaQRecastTimer = TAIGA_Q_RECAST_WINDOW * durMult;
+            this.biel.bielSkillCooldowns[skill] = 0;
+          }
+          this.biel.yaw = yaw;
+          this.biel.castAnimTimer = 0.36;
+          const radius = 3.85 * areaMult;
+          const innerDualR = radius * 0.76;
+          const burnDps = Math.max(10 + baseDmg * 0.28, (4 + u.danoContinuo * 4.5) * (1 + u.poderArcano * 0.08));
+          const burnDur = 3.2 * durMult;
+          let doubleHitCount = 0;
+
+          for (const enemy of this.enemies) {
+            if (enemy.hp <= 0 || Boolean(enemy.inSewer) !== Boolean(this.biel.inSewer)) continue;
+            const dx = enemy.x - this.biel.x;
+            const dz = enemy.z - this.biel.z;
+            const dist = Math.hypot(dx, dz);
+            if (dist <= radius + enemy.radius) {
+              const dot = dist > 0.01 ? (dx / dist) * nx + (dz / dist) * nz : 1.0;
+              const hitBothBlades = dist <= innerDualR + enemy.radius * 0.45 && dot >= -0.25;
+              const totalMult = hitBothBlades ? 1.95 : 1.35; // Físico + Mágico + bônus de duas lâminas
+              if (hitBothBlades) doubleHitCount += 1;
+              const dealt = this.computeHitDamage(enemy, dmg * totalMult);
+              enemy.hp -= dealt;
+              enemy.hitFlash = 1.0;
+              enemy.dotTimer = Math.max(enemy.dotTimer ?? 0, burnDur);
+              enemy.dotDps = Math.max(enemy.dotDps ?? 0, burnDps);
+              this.applyLifesteal(dealt);
+              this.recordTaigaEnemyDamage(
+                enemy,
+                (dist <= 3.6 + enemy.radius ? TAIGA_ESSENCE_MELEE : TAIGA_ESSENCE_RANGED) +
+                  (enemy.isBoss ? TAIGA_ESSENCE_BOSS_BONUS : 0),
+              );
+              this.events.push({ type: 'EnemyHit', x: enemy.x, z: enemy.z, inSewer: enemy.inSewer });
+            }
+          }
+
+          this.events.push({
+            type: 'TaigaIncandescentSlash',
+            step,
+            x: this.biel.x,
+            z: this.biel.z,
+            yaw,
+            radius,
+            doubleHitCount,
+            inSewer: this.biel.inSewer,
+          });
+          this.events.push({
+            type: 'BielSkillCast',
+            skill,
+            character: char,
+            variant: step === 2 ? 'recast' : 'cast',
+            x: this.biel.x,
+            z: this.biel.z,
+            targetX: this.biel.x + nx * radius,
+            targetZ: this.biel.z + nz * radius,
+            yaw,
+            radius,
+            inSewer: this.biel.inSewer,
+          });
+          return true;
+        }
+
+        if (skill === 'estacaDeGelo') {
+          // Forma Humana W — Bênção da Guardiã
+          const guardActive =
+            (this.biel.taigaGuardTimer ?? 0) > 0 && (this.biel.taigaGuardShield ?? 0) > 0;
+          if (guardActive) {
+            this.biel.yaw = yaw;
+            this.biel.castAnimTimer = 0.34;
+            this.detonateTaigaGuardianBlessing();
+            this.events.push({
+              type: 'BielSkillCast',
+              skill,
+              character: char,
+              variant: 'recast',
+              x: this.biel.x,
+              z: this.biel.z,
+              targetX: this.biel.x,
+              targetZ: this.biel.z,
+              yaw,
+              radius: 4.15 * areaMult,
+              inSewer: this.biel.inSewer,
+            });
+            return true;
+          }
+          if ((this.biel.bielSkillCooldowns[skill] ?? 0) > 0) return false;
+          this.biel.bielSkillCooldowns[skill] = 0;
+          this.biel.yaw = yaw;
+          this.biel.castAnimTimer = 0.36;
+          const guardDur = TAIGA_GUARD_DURATION * durMult;
+          const guardShield = Math.round(this.biel.maxHp * 0.22 + 20 + u.escudo * 12);
+          this.biel.taigaGuardTimer = guardDur;
+          this.biel.taigaGuardShield = guardShield;
+          this.biel.taigaGuardStoredEnergy = 0;
+          this.events.push({
+            type: 'BielSkillCast',
+            skill,
+            character: char,
+            variant: 'cast',
+            x: this.biel.x,
+            z: this.biel.z,
+            targetX: this.biel.x,
+            targetZ: this.biel.z,
+            yaw,
+            radius: 4.15 * areaMult,
+            duration: guardDur,
+            inSewer: this.biel.inSewer,
+          });
+          return true;
+        }
+
+        if (skill === 'laminaDeAgua') {
+          // Forma Humana E — Investida Flamejante
+          if ((this.biel.bielSkillCooldowns[skill] ?? 0) > 0) return false;
+          this.biel.bielSkillCooldowns[skill] = maxCds[skill];
+          this.biel.yaw = yaw;
+          this.biel.castAnimTimer = 0.34;
+          const dashSpd = 24.0 * (1 + Math.min(0.35, u.impulso * 0.04));
+          const fireRadius = 1.85 * areaMult;
+          const fireDps = 14 + baseDmg * 0.45 + u.danoContinuo * 4.0;
+          this.taigaFireZones.push({
+            id: this.allocId(),
+            ownerId: 'local',
+            x: this.biel.x,
+            z: this.biel.z,
+            radius: fireRadius,
+            remaining: 3.2 * durMult,
+            tickTimer: 0.15,
+            dps: fireDps,
+            inSewer: this.biel.inSewer,
+          });
+          this.taigaFlameDash = {
+            timer: 0.26,
+            vx: nx * dashSpd,
+            vz: nz * dashSpd,
+            yaw,
+            hitIds: [],
+            dmg: dmg * 1.15,
+            trailTimer: 0.07,
+            anyHit: false,
+            inSewer: this.biel.inSewer,
+          };
+          this.events.push({
+            type: 'HeroDash',
+            character: char,
+            x: this.biel.x,
+            z: this.biel.z,
+            yaw,
+            inSewer: this.biel.inSewer,
+          });
+          this.events.push({
+            type: 'BielSkillCast',
+            skill,
+            character: char,
+            variant: 'cast',
+            x: this.biel.x,
+            z: this.biel.z,
+            targetX: this.biel.x + nx * 6.5,
+            targetZ: this.biel.z + nz * 6.5,
+            yaw,
+            radius: fireRadius,
+            inSewer: this.biel.inSewer,
+          });
+          return true;
+        }
+
+        // Forma Humana R — Julgamento Celestial
+        if ((this.biel.bielSkillCooldowns[skill] ?? 0) > 0) return false;
+        this.biel.bielSkillCooldowns[skill] = maxCds[skill];
+        this.biel.yaw = yaw;
+        this.biel.castAnimTimer = 0.56;
+        const impactX = this.biel.x + nx * 2.35;
+        const impactZ = this.biel.z + nz * 2.35;
+        const radius = 4.5 * areaMult;
+        const centerRadius = 2.35 * areaMult;
+
+        for (const enemy of this.enemies) {
+          if (enemy.hp <= 0 || Boolean(enemy.inSewer) !== Boolean(this.biel.inSewer)) continue;
+          const d = Math.hypot(enemy.x - impactX, enemy.z - impactZ);
+          if (d <= radius + enemy.radius) {
+            const missingRatio = Math.max(
+              0,
+              Math.min(1, 1 - enemy.hp / Math.max(1, enemy.maxHp)),
+            );
+            const isCenter = d <= centerRadius + enemy.radius * 0.4;
+            const totalMult = 2.15 * (1 + missingRatio * 0.75) * (isCenter ? 1.35 : 1.0);
+            const dealt = this.computeHitDamage(enemy, dmg * totalMult);
+            enemy.hp -= dealt;
+            enemy.hitFlash = 1.0;
+            enemy.slowTimer = Math.max(enemy.slowTimer ?? 0, 2.0 * durMult);
+            this.applyLifesteal(dealt);
+            this.applyEnemyDot(enemy);
+            this.recordTaigaEnemyDamage(
+              enemy,
+              (Math.hypot(enemy.x - this.biel.x, enemy.z - this.biel.z) <= 3.6 + enemy.radius
+                ? TAIGA_ESSENCE_MELEE
+                : TAIGA_ESSENCE_RANGED) + (enemy.isBoss ? TAIGA_ESSENCE_BOSS_BONUS : 0),
+            );
+            this.events.push({ type: 'EnemyHit', x: enemy.x, z: enemy.z, inSewer: enemy.inSewer });
+          }
+        }
+
+        this.events.push({
+          type: 'TaigaCelestialJudgement',
+          x: impactX,
+          z: impactZ,
+          yaw,
+          radius,
+          inSewer: this.biel.inSewer,
+        });
+        this.events.push({
+          type: 'BielSkillCast',
+          skill,
+          character: char,
+          variant: 'cast',
+          x: this.biel.x,
+          z: this.biel.z,
+          targetX: impactX,
+          targetZ: impactZ,
+          yaw,
+          radius,
+          inSewer: this.biel.inSewer,
+        });
+        return true;
+      }
+
+      // === FORMA DE TIGRESA — PREDADORA ===
+      if (skill === 'bolaDeFogo') {
+        // Forma Tigresa Q — Garras da Predadora
+        if ((this.biel.bielSkillCooldowns[skill] ?? 0) > 0) return false;
+        this.biel.bielSkillCooldowns[skill] = maxCds[skill];
+        const reach = 3.65 * (1 + u.alcance * 0.1) * areaMult;
+        const firstHitIds: number[] = [];
+        this.executeTaigaTigerQStep(1, yaw, dmg, reach, firstHitIds);
+        this.taigaTigerQPending = {
+          timer: 0.18,
+          yaw,
+          firstHitIds,
+          dmg,
+          reach: reach * 1.05,
+          inSewer: this.biel.inSewer,
+        };
+        this.events.push({
+          type: 'BielSkillCast',
+          skill,
+          character: char,
+          variant: 'cast',
+          x: this.biel.x,
+          z: this.biel.z,
+          targetX: this.biel.x + nx * reach,
+          targetZ: this.biel.z + nz * reach,
+          yaw,
+          radius: reach,
+          inSewer: this.biel.inSewer,
+        });
+        return true;
+      }
+
+      if (skill === 'estacaDeGelo') {
+        // Forma Tigresa W — Rugido da Divindade
+        if ((this.biel.bielSkillCooldowns[skill] ?? 0) > 0 || this.taigaRoarPending) {
+          return false;
+        }
+        this.biel.bielSkillCooldowns[skill] = maxCds[skill];
+        this.biel.yaw = yaw;
+        this.biel.castAnimTimer = TAIGA_ROAR_WINDUP_DURATION;
+        const windupDur = TAIGA_ROAR_WINDUP_DURATION;
+        const radius = 4.9 * areaMult;
+        this.biel.taigaRoarWindupTimer = windupDur;
+        this.taigaRoarPending = {
+          timer: windupDur,
+          duration: windupDur,
+          radius,
+          dmg,
+          durMult,
+          inSewer: this.biel.inSewer,
+        };
+        this.events.push({
+          type: 'TaigaRoarWindup',
+          x: this.biel.x,
+          z: this.biel.z,
+          duration: windupDur,
+          inSewer: this.biel.inSewer,
+        });
+        this.events.push({
+          type: 'BielSkillCast',
+          skill,
+          character: char,
+          variant: 'cast',
+          x: this.biel.x,
+          z: this.biel.z,
+          targetX: this.biel.x,
+          targetZ: this.biel.z,
+          yaw,
+          radius,
+          duration: windupDur,
+          inSewer: this.biel.inSewer,
+        });
+        return true;
+      }
+
+      if (skill === 'laminaDeAgua') {
+        // Forma Tigresa E — Salto do Caçador
+        if ((this.biel.bielSkillCooldowns[skill] ?? 0) > 0 || this.taigaLeap) return false;
+        this.biel.bielSkillCooldowns[skill] = maxCds[skill];
+        this.biel.yaw = yaw;
+        this.biel.castAnimTimer = TAIGA_LEAP_DURATION;
+
+        const maxDist = 8.8 * rangeMult;
+        const dist =
+          targetDist !== undefined && Number.isFinite(targetDist)
+            ? Math.min(maxDist, Math.max(1.5, targetDist))
+            : Math.min(maxDist, 6.8);
+        const fromX = this.biel.x;
+        const fromZ = this.biel.z;
+        const rawTargetX = fromX + nx * dist;
+        const rawTargetZ = fromZ + nz * dist;
+        const [toX, toZ] = resolveTaigaLeapTrajectory(
+          fromX,
+          fromZ,
+          rawTargetX,
+          rawTargetZ,
+          {
+            inSewer: Boolean(this.biel.inSewer),
+            zone2Unlocked: this.zone2Unlocked,
+            zone3Unlocked: this.zone3Unlocked,
+            zone4Unlocked: this.zone4Unlocked,
+          },
+          (px, pz, lx, lz) =>
+            this.constrainActorPosition(px, pz, lx, lz, Boolean(this.biel.inSewer)),
+        );
+
+        const impactRadius = 3.7 * areaMult;
+        const castId = this.allocId();
+        this.biel.taigaLeapActive = true;
+        this.biel.invulnTimer = Math.max(this.biel.invulnTimer ?? 0, 0.18);
+        this.taigaLeap = {
+          timer: TAIGA_LEAP_DURATION,
+          duration: TAIGA_LEAP_DURATION,
+          fromX,
+          fromZ,
+          toX,
+          toZ,
+          yaw,
+          radius: impactRadius,
+          dmg,
+          castId,
+          inSewer: this.biel.inSewer,
+        };
+        this.events.push({
+          type: 'TaigaHunterLeap',
+          fromX,
+          fromZ,
+          toX,
+          toZ,
+          yaw,
+          radius: impactRadius,
+          inSewer: this.biel.inSewer,
+        });
+        this.events.push({
+          type: 'BielSkillCast',
+          skill,
+          character: char,
+          variant: 'cast',
+          x: fromX,
+          z: fromZ,
+          targetX: toX,
+          targetZ: toZ,
+          yaw,
+          radius: impactRadius,
+          duration: TAIGA_LEAP_DURATION,
+          inSewer: this.biel.inSewer,
+        });
+        return true;
+      }
+
+      // Forma Tigresa R — Execução do Predador
+      if ((this.biel.bielSkillCooldowns[skill] ?? 0) > 0 || this.taigaPredatorExec) {
+        return false;
+      }
+      const execRange = 11.5 * rangeMult;
+      const aimX =
+        this.biel.x + nx * Math.min(execRange, Math.max(2.0, targetDist ?? 6.0));
+      const aimZ =
+        this.biel.z + nz * Math.min(execRange, Math.max(2.0, targetDist ?? 6.0));
+      let bestEnemy: EnemyState | null = null;
+      let bestScore = Infinity;
+      for (const enemy of this.enemies) {
+        if (enemy.hp <= 0 || Boolean(enemy.inSewer) !== Boolean(this.biel.inSewer)) continue;
+        const dPlayer = Math.hypot(enemy.x - this.biel.x, enemy.z - this.biel.z);
+        if (dPlayer > execRange + enemy.radius) continue;
+        const dAim = Math.hypot(enemy.x - aimX, enemy.z - aimZ);
+        const score = dAim * 0.75 + dPlayer * 0.25;
+        if (score < bestScore) {
+          bestScore = score;
+          bestEnemy = enemy;
+        }
+      }
+      if (!bestEnemy) return false;
+
+      this.biel.bielSkillCooldowns[skill] = maxCds[skill];
+      const execYaw = Math.atan2(bestEnemy.x - this.biel.x, bestEnemy.z - this.biel.z);
+      this.biel.yaw = execYaw;
+      this.biel.castAnimTimer = 0.72;
+      this.biel.taigaPredatorExecActive = true;
+      this.biel.invulnTimer = Math.max(this.biel.invulnTimer ?? 0, 0.35);
+      this.taigaPredatorExec = {
+        targetId: bestEnemy.id,
+        phase: 'pursuit',
+        timer: 0.3,
+        slashesLeft: 3,
+        slashTimer: 0.08,
+        dmg,
+        yaw: execYaw,
+        durMult,
+        inSewer: this.biel.inSewer,
+      };
+      this.events.push({
+        type: 'BielSkillCast',
+        skill,
+        character: char,
+        variant: 'cast',
+        x: this.biel.x,
+        z: this.biel.z,
+        targetX: bestEnemy.x,
+        targetZ: bestEnemy.z,
+        yaw: execYaw,
+        radius: 2.8,
+        inSewer: this.biel.inSewer,
+      });
+      return true;
+    }
+
     if ((this.biel.bielSkillCooldowns[skill] ?? 0) > 0) return false;
 
     this.biel.yaw = yaw;
@@ -2551,7 +4059,7 @@ export class RustMirroredGameWorld {
         ricochetLeft: 0,
         hitIds: [],
         extraRadius: 1.65 * areaMult,
-        knockbackDist: char === 'martins' ? 3.0 : 2.0,
+        knockbackDist: 2.0,
         inSewer: this.biel.inSewer,
         lifestealFlat: elyDrain,
       });
@@ -3168,7 +4676,12 @@ export class RustMirroredGameWorld {
     }
   }
 
-  private applyDamageToBiel(rawDamage: number, isHeavyOrBoss: boolean): void {
+  private applyDamageToBiel(
+    rawDamage: number,
+    isHeavyOrBoss: boolean,
+    attackerX?: number,
+    attackerZ?: number,
+  ): void {
     if (
       (this.devTestMode && this.devInvincible) ||
       (this.biel.invulnTimer ?? 0) > 0 ||
@@ -3178,6 +4691,8 @@ export class RustMirroredGameWorld {
     }
     const u = this.biel.upgrades;
     const isFrancis = this.biel.character === 'francis';
+    const isMartins = this.biel.character === 'martins';
+    const isTaiga = this.biel.character === 'taiga';
     const colActive = isFrancis && Boolean(this.biel.francisColossus?.active);
 
     // Durante controle remoto do Colosso, Francis fica apenas com resistências básicas (sem bônus)
@@ -3195,14 +4710,54 @@ export class RustMirroredGameWorld {
       isFrancis && !colActive && (this.biel.francisMountainSkinTimer ?? 0) > 0
         ? 0.68
         : 1.0;
+    const taigaGuardActive =
+      isTaiga &&
+      !this.biel.taigaTigerForm &&
+      (this.biel.taigaGuardTimer ?? 0) > 0 &&
+      (this.biel.taigaGuardShield ?? 0) > 0;
+    const taigaGuardMult = taigaGuardActive ? 1 - TAIGA_GUARD_DR : 1.0;
     const exhaustionMult =
       isFrancis && (this.biel.francisExhaustionTimer ?? 0) > 0 ? 1.4 : 1.0;
     const buffDmgMult = colActive ? 1.0 : this.hasBuff('templo') ? 0.85 : 1.0;
 
     let dmg = Math.max(
       1,
-      rawDamage * armorMult * resMult * mountainResMult * exhaustionMult * buffDmgMult,
+      rawDamage *
+        armorMult *
+        resMult *
+        mountainResMult *
+        taigaGuardMult *
+        exhaustionMult *
+        buffDmgMult,
     );
+
+    // Guarda de Ferro (W de Martins): bloqueia parcialmente ataques frontais (-60%) e libera contra-ataque; ataques pelas costas não são bloqueados
+    if (isMartins && (this.biel.martinsGuardTimer ?? 0) > 0) {
+      let isFrontal = true;
+      if (attackerX !== undefined && attackerZ !== undefined) {
+        const adx = attackerX - this.biel.x;
+        const adz = attackerZ - this.biel.z;
+        const aLen = Math.hypot(adx, adz);
+        if (aLen > 0.01) {
+          const fx = Math.sin(this.biel.yaw);
+          const fz = Math.cos(this.biel.yaw);
+          const dot = (adx / aLen) * fx + (adz / aLen) * fz;
+          isFrontal = dot >= 0.05;
+        }
+      }
+      if (isFrontal) {
+        dmg = Math.max(1, dmg * 0.4);
+        this.biel.martinsGuardBlocked = true;
+        this.biel.martinsGuardCounterTimer = MARTINS_GUARD_COUNTER_WINDOW;
+        this.events.push({
+          type: 'MartinsGuardBlock',
+          x: this.biel.x,
+          z: this.biel.z,
+          yaw: this.biel.yaw,
+          inSewer: this.biel.inSewer,
+        });
+      }
+    }
 
     // Acumula Fragmentos de Granito ao sofrer ataque (fora da forma do Colosso)
     if (isFrancis && !colActive) {
@@ -3210,6 +4765,22 @@ export class RustMirroredGameWorld {
         FRANCIS_MAX_GRANITE_STACKS,
         (this.biel.francisGraniteStacks ?? 0) + 1,
       );
+    }
+
+    // Bênção da Guardiã (W de Taiga): acumula energia divina ao receber dano e absorve no escudo
+    if (taigaGuardActive) {
+      const taigaShield = this.biel.taigaGuardShield ?? 0;
+      const energyGain = Math.max(6, rawDamage * 0.85);
+      this.biel.taigaGuardStoredEnergy = Math.min(
+        this.biel.maxHp * 1.5,
+        (this.biel.taigaGuardStoredEnergy ?? 0) + energyGain,
+      );
+      const absorbed = Math.min(taigaShield, dmg);
+      this.biel.taigaGuardShield = taigaShield - absorbed;
+      dmg -= absorbed;
+      if ((this.biel.taigaGuardShield ?? 0) <= 0) {
+        this.detonateTaigaGuardianBlessing();
+      }
     }
 
     // Escudo de Pele da Montanha absorve dano e explode se destruído
@@ -3317,6 +4888,156 @@ export class RustMirroredGameWorld {
       }
     }
 
+    // Temporizadores e mecânicas passivas/ativas de Martins
+    if (this.biel.character === 'martins') {
+      if ((this.biel.martinsCadenceStacks ?? 0) > 0) {
+        this.biel.martinsCadenceTimer = (this.biel.martinsCadenceTimer ?? 0) - dt;
+        if ((this.biel.martinsCadenceTimer ?? 0) <= 0) {
+          this.biel.martinsCadenceStacks = Math.max(
+            0,
+            (this.biel.martinsCadenceStacks ?? 0) - 1,
+          );
+          this.biel.martinsCadenceTimer =
+            (this.biel.martinsCadenceStacks ?? 0) > 0
+              ? MARTINS_CADENCE_DECAY_INTERVAL
+              : 0;
+        }
+      }
+      if ((this.biel.martinsStepReachBuffTimer ?? 0) > 0) {
+        this.biel.martinsStepReachBuffTimer = Math.max(
+          0,
+          (this.biel.martinsStepReachBuffTimer ?? 0) - dt,
+        );
+      }
+      if ((this.biel.martinsGuardTimer ?? 0) > 0) {
+        this.biel.martinsGuardTimer = Math.max(
+          0,
+          (this.biel.martinsGuardTimer ?? 0) - dt,
+        );
+      }
+      if ((this.biel.martinsGuardCounterTimer ?? 0) > 0) {
+        this.biel.martinsGuardCounterTimer = Math.max(
+          0,
+          (this.biel.martinsGuardCounterTimer ?? 0) - dt,
+        );
+        if (this.biel.martinsGuardCounterTimer === 0) {
+          this.biel.martinsGuardBlocked = false;
+        }
+      }
+      if (this.martinsCapoeira) {
+        const cap = this.martinsCapoeira;
+        cap.timer -= dt;
+        if (cap.timer <= 0) {
+          const execStep = cap.nextStep;
+          cap.bonusGranted = this.executeMartinsCapoeiraStep(
+            execStep,
+            cap.yaw,
+            cap.accelerated,
+            cap.hitCounts,
+            cap.bonusGranted,
+          );
+          if (execStep === 2) {
+            cap.nextStep = 3;
+            cap.timer = cap.accelerated ? 0.14 : 0.28;
+            this.biel.martinsCapoeiraStep = 2;
+          } else {
+            this.martinsCapoeira = null;
+            this.biel.martinsCapoeiraStep = 0;
+          }
+        }
+      }
+    } else {
+      this.martinsCapoeira = null;
+      this.martinsRoda = null;
+    }
+
+    // Temporizadores e ações em curso de Taiga
+    if (this.taigaHitMarks.size > 0) {
+      for (const [eid, ttl] of Array.from(this.taigaHitMarks.entries())) {
+        const rem = ttl - dt;
+        if (rem <= 0) this.taigaHitMarks.delete(eid);
+        else this.taigaHitMarks.set(eid, rem);
+      }
+    }
+    if (this.taigaLeapMarks.size > 0) {
+      for (const [eid, info] of Array.from(this.taigaLeapMarks.entries())) {
+        const rem = info.ttl - dt;
+        if (rem <= 0) this.taigaLeapMarks.delete(eid);
+        else this.taigaLeapMarks.set(eid, { ...info, ttl: rem });
+      }
+    }
+    if (this.taigaFireZones.length > 0) {
+      const nextFireZones: typeof this.taigaFireZones = [];
+      for (const fz of this.taigaFireZones) {
+        fz.remaining -= dt;
+        if (fz.remaining <= 0) continue;
+        fz.tickTimer -= dt;
+        if (fz.tickTimer <= 0) {
+          fz.tickTimer = 0.4;
+          for (const enemy of this.enemies) {
+            if (enemy.hp <= 0 || Boolean(enemy.inSewer) !== Boolean(fz.inSewer)) continue;
+            if (Math.hypot(enemy.x - fz.x, enemy.z - fz.z) <= fz.radius + enemy.radius) {
+              const dealt = this.computeHitDamage(enemy, fz.dps * 0.4);
+              enemy.hp -= dealt;
+              enemy.hitFlash = Math.max(enemy.hitFlash, 0.55);
+              this.applyLifesteal(dealt);
+              this.recordTaigaEnemyDamage(enemy, 0.02);
+            }
+          }
+        }
+        nextFireZones.push(fz);
+      }
+      this.taigaFireZones = nextFireZones;
+    }
+
+    if (this.biel.character === 'taiga') {
+      if ((this.biel.taigaQRecastTimer ?? 0) > 0) {
+        this.biel.taigaQRecastTimer = Math.max(0, (this.biel.taigaQRecastTimer ?? 0) - dt);
+        if (this.biel.taigaQRecastTimer === 0 && !this.biel.taigaTigerForm) {
+          if (!this.biel.bielSkillCooldowns) {
+            this.biel.bielSkillCooldowns = createInitialBielSkillCooldowns();
+          }
+          this.biel.bielSkillCooldowns.bolaDeFogo =
+            this.getBielSkillMaxCooldowns().bolaDeFogo;
+        }
+      }
+      if ((this.biel.taigaGuardTimer ?? 0) > 0) {
+        this.biel.taigaGuardTimer = Math.max(0, (this.biel.taigaGuardTimer ?? 0) - dt);
+        if (this.biel.taigaGuardTimer === 0 && (this.biel.taigaGuardShield ?? 0) > 0) {
+          this.detonateTaigaGuardianBlessing();
+        }
+      }
+      if ((this.biel.taigaPredatorHasteTimer ?? 0) > 0) {
+        this.biel.taigaPredatorHasteTimer = Math.max(
+          0,
+          (this.biel.taigaPredatorHasteTimer ?? 0) - dt,
+        );
+      }
+      if (this.taigaTigerQPending) {
+        this.taigaTigerQPending.timer -= dt;
+        if (this.taigaTigerQPending.timer <= 0) {
+          const pending = this.taigaTigerQPending;
+          this.taigaTigerQPending = null;
+          this.executeTaigaTigerQStep(
+            2,
+            pending.yaw,
+            pending.dmg,
+            pending.reach,
+            pending.firstHitIds,
+          );
+        }
+      }
+      if (this.taigaRoarPending) {
+        this.taigaRoarPending.timer = Math.max(0, this.taigaRoarPending.timer - dt);
+        this.biel.taigaRoarWindupTimer = this.taigaRoarPending.timer;
+        if (this.taigaRoarPending.timer <= 0) {
+          this.executeTaigaTigerRoarBlast();
+        }
+      }
+    } else {
+      this.clearTaigaTransientStates(true);
+    }
+
     const activeCol =
       this.biel.character === 'francis' && this.biel.francisColossus?.active
         ? this.biel.francisColossus
@@ -3419,6 +5140,228 @@ export class RustMirroredGameWorld {
       if (activeCol.timer <= 0) {
         this.recallFrancisColossus(false);
       }
+    } else if (this.taigaFlameDash && this.biel.character === 'taiga') {
+      const dash = this.taigaFlameDash;
+      const fromX = this.biel.x;
+      const fromZ = this.biel.z;
+      dash.timer = Math.max(0, dash.timer - dt);
+      const [cx, cz] = this.constrainPosition(
+        this.biel.x + dash.vx * dt,
+        this.biel.z + dash.vz * dt,
+      );
+      this.biel.x = cx;
+      this.biel.z = cz;
+      this.biel.velX = 0;
+      this.biel.velZ = 0;
+
+      const durMult = 1 + u.duracao * 0.12;
+      const areaMult = 1 + u.areaDeEfeito * 0.12;
+      dash.trailTimer -= dt;
+      if (dash.trailTimer <= 0) {
+        dash.trailTimer = 0.07;
+        this.taigaFireZones.push({
+          id: this.allocId(),
+          ownerId: 'local',
+          x: cx,
+          z: cz,
+          radius: 1.85 * areaMult,
+          remaining: 3.2 * durMult,
+          tickTimer: 0.12,
+          dps: 14 + this.getEffectiveBaseDamage() * 0.45 + u.danoContinuo * 4.0,
+          inSewer: this.biel.inSewer,
+        });
+      }
+
+      for (const enemy of this.enemies) {
+        if (enemy.hp <= 0 || Boolean(enemy.inSewer) !== Boolean(this.biel.inSewer)) continue;
+        if (dash.hitIds.includes(enemy.id)) continue;
+        if (Math.hypot(enemy.x - cx, enemy.z - cz) <= enemy.radius + 1.35) {
+          dash.hitIds.push(enemy.id);
+          dash.anyHit = true;
+          const dealt = this.computeHitDamage(enemy, dash.dmg);
+          enemy.hp -= dealt;
+          enemy.hitFlash = 1.0;
+          enemy.dotTimer = Math.max(enemy.dotTimer ?? 0, 3.0 * durMult);
+          enemy.dotDps = Math.max(enemy.dotDps ?? 0, 10 + this.getEffectiveBaseDamage() * 0.25);
+          this.applyLifesteal(dealt);
+          this.recordTaigaEnemyDamage(
+            enemy,
+            TAIGA_ESSENCE_MELEE + (enemy.isBoss ? TAIGA_ESSENCE_BOSS_BONUS : 0),
+          );
+          this.events.push({ type: 'EnemyHit', x: enemy.x, z: enemy.z, inSewer: enemy.inSewer });
+        }
+      }
+
+      if (dash.timer <= 0) {
+        if (dash.anyHit && this.biel.bielSkillCooldowns) {
+          this.biel.bielSkillCooldowns.laminaDeAgua = Number(
+            (this.biel.bielSkillCooldowns.laminaDeAgua * 0.65).toFixed(1),
+          );
+        }
+        this.events.push({
+          type: 'TaigaFlameDash',
+          fromX,
+          fromZ,
+          toX: cx,
+          toZ: cz,
+          yaw: dash.yaw,
+          cdReduced: dash.anyHit,
+          inSewer: this.biel.inSewer,
+        });
+        this.taigaFlameDash = null;
+      }
+    } else if (this.taigaLeap && this.biel.character === 'taiga') {
+      const leap = this.taigaLeap;
+      leap.timer = Math.max(0, leap.timer - dt);
+      const t = 1 - leap.timer / Math.max(0.01, leap.duration);
+      this.biel.x = leap.fromX + (leap.toX - leap.fromX) * t;
+      this.biel.z = leap.fromZ + (leap.toZ - leap.fromZ) * t;
+      this.biel.yaw = leap.yaw;
+      this.biel.velX = 0;
+      this.biel.velZ = 0;
+      if (leap.timer <= 0) {
+        this.finishTaigaHunterLeap();
+      }
+    } else if (this.taigaPredatorExec && this.biel.character === 'taiga') {
+      const exec = this.taigaPredatorExec;
+      const target = this.enemies.find((e) => e.id === exec.targetId);
+      if (!target || target.hp <= 0 || Boolean(target.inSewer) !== Boolean(this.biel.inSewer)) {
+        if (exec.phase !== 'pursuit') {
+          this.triggerTaigaPredatorKillReward(exec.durMult);
+        }
+        this.taigaPredatorExec = null;
+        this.biel.taigaPredatorExecActive = false;
+      } else {
+        this.biel.invulnTimer = Math.max(this.biel.invulnTimer ?? 0, 0.12);
+        const dx = target.x - this.biel.x;
+        const dz = target.z - this.biel.z;
+        const dist = Math.hypot(dx, dz);
+        const nx = dist > 0.01 ? dx / dist : Math.sin(exec.yaw);
+        const nz = dist > 0.01 ? dz / dist : Math.cos(exec.yaw);
+        exec.yaw = Math.atan2(nx, nz);
+        this.biel.yaw = exec.yaw;
+        this.biel.velX = 0;
+        this.biel.velZ = 0;
+
+        if (exec.phase === 'pursuit') {
+          exec.timer -= dt;
+          const stepDist = Math.min(dist, 28.0 * dt);
+          const [cx, cz] = this.constrainPosition(
+            this.biel.x + nx * stepDist,
+            this.biel.z + nz * stepDist,
+          );
+          this.biel.x = cx;
+          this.biel.z = cz;
+          const newDist = Math.hypot(target.x - cx, target.z - cz);
+          if (newDist <= target.radius + 1.45 || exec.timer <= 0) {
+            const dealt = this.computeHitDamage(target, exec.dmg * 0.78);
+            target.hp -= dealt;
+            target.hitFlash = 1.0;
+            this.applyLifesteal(dealt);
+            this.recordTaigaEnemyDamage(target, 0);
+            const killed = target.hp <= 0;
+            if (killed) {
+              this.triggerTaigaPredatorKillReward(exec.durMult);
+            }
+            this.events.push({ type: 'EnemyHit', x: target.x, z: target.z, inSewer: target.inSewer });
+            this.events.push({
+              type: 'TaigaPredatorStep',
+              kind: 'impact',
+              x: target.x,
+              z: target.z,
+              yaw: exec.yaw,
+              radius: 2.2,
+              killed,
+              inSewer: target.inSewer,
+            });
+            if (killed) {
+              this.taigaPredatorExec = null;
+              this.biel.taigaPredatorExecActive = false;
+            } else {
+              exec.phase = 'slashes';
+              exec.slashTimer = 0.06;
+            }
+          }
+        } else if (exec.phase === 'slashes') {
+          const anchorDist = target.radius + 1.05;
+          const [cx, cz] = this.constrainPosition(
+            target.x - nx * anchorDist,
+            target.z - nz * anchorDist,
+          );
+          this.biel.x = cx;
+          this.biel.z = cz;
+          exec.slashTimer -= dt;
+          if (exec.slashTimer <= 0) {
+            exec.slashesLeft -= 1;
+            exec.slashTimer = 0.13;
+            const dealt = this.computeHitDamage(target, exec.dmg * 0.56);
+            target.hp -= dealt;
+            target.hitFlash = 1.0;
+            this.applyLifesteal(dealt);
+            this.recordTaigaEnemyDamage(target, 0);
+            const killed = target.hp <= 0;
+            if (killed) {
+              this.triggerTaigaPredatorKillReward(exec.durMult);
+            }
+            this.events.push({ type: 'EnemyHit', x: target.x, z: target.z, inSewer: target.inSewer });
+            this.events.push({
+              type: 'TaigaPredatorStep',
+              kind: 'claw',
+              x: target.x,
+              z: target.z,
+              yaw: exec.yaw,
+              radius: 2.4,
+              killed,
+              inSewer: target.inSewer,
+            });
+            if (killed) {
+              this.taigaPredatorExec = null;
+              this.biel.taigaPredatorExecActive = false;
+            } else if (exec.slashesLeft <= 0) {
+              exec.phase = 'bite';
+              exec.timer = 0.12;
+            }
+          }
+        } else {
+          const anchorDist = target.radius + 0.95;
+          const [cx, cz] = this.constrainPosition(
+            target.x - nx * anchorDist,
+            target.z - nz * anchorDist,
+          );
+          this.biel.x = cx;
+          this.biel.z = cz;
+          exec.timer -= dt;
+          if (exec.timer <= 0) {
+            const missingRatio = Math.max(
+              0,
+              Math.min(1, 1 - target.hp / Math.max(1, target.maxHp)),
+            );
+            const biteRaw = exec.dmg * 1.48 * (1 + missingRatio * 0.9);
+            const dealt = this.computeHitDamage(target, biteRaw);
+            target.hp -= dealt;
+            target.hitFlash = 1.0;
+            this.applyLifesteal(dealt);
+            this.recordTaigaEnemyDamage(target, 0);
+            const killed = target.hp <= 0;
+            if (killed) {
+              this.triggerTaigaPredatorKillReward(exec.durMult);
+            }
+            this.events.push({ type: 'EnemyHit', x: target.x, z: target.z, inSewer: target.inSewer });
+            this.events.push({
+              type: 'TaigaPredatorStep',
+              kind: 'bite',
+              x: target.x,
+              z: target.z,
+              yaw: exec.yaw,
+              radius: 2.8,
+              killed,
+              inSewer: target.inSewer,
+            });
+            this.taigaPredatorExec = null;
+            this.biel.taigaPredatorExecActive = false;
+          }
+        }
+      }
     } else if (this.francisTectonicDash) {
       const dash = this.francisTectonicDash;
       dash.timer = Math.max(0, dash.timer - dt);
@@ -3496,6 +5439,38 @@ export class RustMirroredGameWorld {
         this.francisTectonicDash = null;
       } else if (stoppedByBoss || dash.timer <= 0) {
         this.francisTectonicDash = null;
+      }
+    } else if (this.martinsRoda && this.biel.character === 'martins') {
+      const roda = this.martinsRoda;
+      roda.timer = Math.max(0, roda.timer - dt);
+      this.biel.martinsUltTimer = roda.timer;
+      if ((this.biel.martinsCadenceStacks ?? 0) > 0) {
+        this.biel.martinsCadenceTimer = Math.max(
+          this.biel.martinsCadenceTimer ?? 0,
+          1.2,
+        );
+      }
+      const steerSpeed = this.getEffectiveSpeed();
+      const [cx, cz] = this.constrainPosition(
+        this.biel.x + roda.targetDx * steerSpeed * dt,
+        this.biel.z + roda.targetDz * steerSpeed * dt,
+      );
+      this.biel.x = cx;
+      this.biel.z = cz;
+      this.biel.yaw = roda.yaw;
+      this.biel.velX = roda.targetDx * steerSpeed;
+      this.biel.velZ = roda.targetDz * steerSpeed;
+
+      roda.stepTimer -= dt;
+      if (roda.timer <= 0) {
+        this.executeMartinsRodaStep(roda.stepIndex, true);
+        this.martinsRoda = null;
+        this.biel.martinsUltTimer = 0;
+        this.biel.martinsUltEmpowered = false;
+      } else if (roda.stepTimer <= 0) {
+        this.executeMartinsRodaStep(roda.stepIndex, false);
+        roda.stepIndex += 1;
+        roda.stepTimer = MARTINS_RODA_STEP_INTERVAL;
       }
     } else if ((this.biel.dashTimer ?? 0) > 0) {
       this.biel.dashTimer = Math.max(0, (this.biel.dashTimer ?? 0) - dt);
@@ -3828,6 +5803,12 @@ export class RustMirroredGameWorld {
           );
         }
         this.applyEnemyDot(hitEnemy);
+        if (this.biel.character === 'taiga' && orb.kind === 'melee_wave') {
+          this.recordTaigaEnemyDamage(
+            hitEnemy,
+            TAIGA_ESSENCE_RANGED + (hitEnemy.isBoss ? TAIGA_ESSENCE_BOSS_BONUS : 0),
+          );
+        }
         if (orb.slowDuration && orb.slowDuration > 0) {
           hitEnemy.slowTimer = Math.max(hitEnemy.slowTimer ?? 0, orb.slowDuration);
         }
@@ -4119,6 +6100,34 @@ export class RustMirroredGameWorld {
     for (const enemy of this.enemies) {
       if (enemy.hp <= 0) {
         this.totalKills += 1;
+        if (this.biel.character === 'taiga') {
+          if (this.taigaHitMarks.has(enemy.id) && !this.biel.taigaTigerForm) {
+            this.grantTaigaEssence(
+              TAIGA_ESSENCE_KILL + (enemy.isBoss ? TAIGA_ESSENCE_BOSS_BONUS : 0),
+            );
+          }
+          const leapMark = this.taigaLeapMarks.get(enemy.id);
+          if (
+            leapMark &&
+            this.biel.taigaTigerForm &&
+            !this.taigaRefundedLeapCastIds.has(leapMark.castId)
+          ) {
+            this.taigaRefundedLeapCastIds.add(leapMark.castId);
+            if (this.biel.bielSkillCooldowns) {
+              this.biel.bielSkillCooldowns.laminaDeAgua = Number(
+                (this.biel.bielSkillCooldowns.laminaDeAgua * 0.3).toFixed(1),
+              );
+            }
+            this.events.push({
+              type: 'TaigaLeapReset',
+              x: enemy.x,
+              z: enemy.z,
+              inSewer: enemy.inSewer,
+            });
+          }
+        }
+        this.taigaHitMarks.delete(enemy.id);
+        this.taigaLeapMarks.delete(enemy.id);
         if (u.ganancia > 0 || u.experiencia > 0) {
           const bounty = Math.round(
             (u.ganancia * 1.5 + u.experiencia * 0.8) * enemy.zone,
@@ -4371,6 +6380,8 @@ export class RustMirroredGameWorld {
           this.applyDamageToBiel(
             proj.damage,
             proj.kind.startsWith('boss_') || proj.kind === 'runic',
+            proj.x - proj.vx * 0.05,
+            proj.z - proj.vz * 0.05,
           );
           continue;
         }
@@ -4393,17 +6404,17 @@ export class RustMirroredGameWorld {
             radius: tel.radius,
             inSewer: tel.inSewer,
           });
+          const telOwner = this.enemies.find((e) => e.id === tel.ownerId);
           if (tel.kind === 'charge') {
-            const owner = this.enemies.find((e) => e.id === tel.ownerId);
-            if (owner && owner.hp > 0) {
-              const cdx = (tel.targetX ?? tel.x) - owner.x;
-              const cdz = (tel.targetZ ?? tel.z) - owner.z;
+            if (telOwner && telOwner.hp > 0) {
+              const cdx = (tel.targetX ?? tel.x) - telOwner.x;
+              const cdz = (tel.targetZ ?? tel.z) - telOwner.z;
               const cdist = Math.max(0.05, Math.hypot(cdx, cdz));
-              const chargeSpeed = owner.isBoss ? 15.0 : 13.0;
-              owner.chargeTimer = 0.28;
-              owner.chargeVx = (cdx / cdist) * chargeSpeed;
-              owner.chargeVz = (cdz / cdist) * chargeSpeed;
-              owner.yaw = Math.atan2(cdx / cdist, cdz / cdist);
+              const chargeSpeed = telOwner.isBoss ? 15.0 : 13.0;
+              telOwner.chargeTimer = 0.28;
+              telOwner.chargeVx = (cdx / cdist) * chargeSpeed;
+              telOwner.chargeVz = (cdz / cdist) * chargeSpeed;
+              telOwner.yaw = Math.atan2(cdx / cdist, cdz / cdist);
             }
           }
           const liveCol =
@@ -4425,9 +6436,19 @@ export class RustMirroredGameWorld {
             Math.hypot(this.biel.x - tel.x, this.biel.z - tel.z) <=
               tel.radius + 0.35
           ) {
+            if (
+              tel.kind === 'slam' ||
+              tel.kind === 'charge' ||
+              tel.kind === 'void_rupture' ||
+              tel.kind === 'abyssal_nova'
+            ) {
+              this.applyPlayerCrowdControl(tel.kind);
+            }
             this.applyDamageToBiel(
               tel.damage,
               tel.kind === 'void_rupture' || tel.kind === 'abyssal_nova',
+              telOwner?.x ?? tel.x,
+              telOwner?.z ?? tel.z,
             );
           }
         } else {
@@ -4452,6 +6473,15 @@ export class RustMirroredGameWorld {
       }
       if ((enemy.suspendTimer ?? 0) > 0) {
         enemy.suspendTimer = Math.max(0, (enemy.suspendTimer ?? 0) - dt);
+      }
+      if ((enemy.stunTimer ?? 0) > 0) {
+        enemy.stunTimer = Math.max(0, (enemy.stunTimer ?? 0) - dt);
+      }
+      if ((enemy.taigaHuntMarkTimer ?? 0) > 0) {
+        enemy.taigaHuntMarkTimer = Math.max(0, (enemy.taigaHuntMarkTimer ?? 0) - dt);
+        if (enemy.taigaHuntMarkTimer === 0) {
+          delete enemy.taigaHuntMarkOwnerId;
+        }
       }
       if ((enemy.portalCooldown ?? 0) > 0) {
         enemy.portalCooldown = Math.max(0, (enemy.portalCooldown ?? 0) - dt);
@@ -4566,7 +6596,9 @@ export class RustMirroredGameWorld {
       const dz = targetZ - enemy.z;
       const distBiel = samePlane ? Math.hypot(dx, dz) : Infinity;
 
-      const immobilized = (enemy.rootTimer ?? 0) > 0 || (enemy.suspendTimer ?? 0) > 0;
+      const stunned = (enemy.stunTimer ?? 0) > 0;
+      const immobilized =
+        (enemy.rootTimer ?? 0) > 0 || (enemy.suspendTimer ?? 0) > 0 || stunned;
       if (immobilized) {
         enemy.chargeTimer = 0;
       } else if ((enemy.chargeTimer ?? 0) > 0) {
@@ -4644,7 +6676,7 @@ export class RustMirroredGameWorld {
       }
 
       // Habilidades ativas de inimigos e chefes (projéteis, investidas e golpes telegrafados)
-      if (canChase && distBiel < aggroRadius && (enemy.actionCooldown ?? 0) <= 0) {
+      if (!stunned && canChase && distBiel < aggroRadius && (enemy.actionCooldown ?? 0) <= 0) {
         this.triggerEnemyCombatAction(
           enemy,
           targetX,
@@ -4655,7 +6687,7 @@ export class RustMirroredGameWorld {
         );
       }
 
-      if (samePlane && distBiel <= enemy.radius + (targetIsColossus ? 1.15 : 0.65) && enemy.attackTimer <= 0) {
+      if (!stunned && samePlane && distBiel <= enemy.radius + (targetIsColossus ? 1.15 : 0.65) && enemy.attackTimer <= 0) {
         enemy.attackTimer = 0.85 * nightCdMult;
         if (targetIsColossus) {
           this.applyDamageToColossus(
@@ -4666,6 +6698,8 @@ export class RustMirroredGameWorld {
           this.applyDamageToBiel(
             enemy.contactDamage * nightDmgMult,
             enemy.isBoss || enemy.zone >= 2,
+            enemy.x,
+            enemy.z,
           );
         }
       }
@@ -4693,6 +6727,8 @@ export class RustMirroredGameWorld {
         this.recallFrancisColossus(false, true);
       }
       this.francisTectonicDash = null;
+      this.clearMartinsTransientStates(true);
+      this.clearTaigaTransientStates(false); // Transformação em tigresa permanece permanente após morrer/renascer
       if (u.ressurgimento > 0 && this.biel.reviveReady) {
         this.biel.reviveReady = false;
         const revivePct = Math.min(1.0, 0.45 + (u.ressurgimento - 1) * 0.15);
@@ -5188,16 +7224,16 @@ export class RustMirroredGameWorld {
     }
   }
 
-  private clampZone1(x: number, z: number): [number, number] {
-    return resolveZone1ActorObstacles(x, z, 0);
+  private clampZone1(x: number, z: number, radiusExtra = 0): [number, number] {
+    return resolveZone1ActorObstacles(x, z, radiusExtra);
   }
 
-  private clampZone2(x: number, z: number): [number, number] {
-    return resolveZone2ActorObstacles(x, z, 0);
+  private clampZone2(x: number, z: number, radiusExtra = 0): [number, number] {
+    return resolveZone2ActorObstacles(x, z, radiusExtra);
   }
 
-  private clampZone3(x: number, z: number): [number, number] {
-    return resolveZone3ActorObstacles(x, z, 0);
+  private clampZone3(x: number, z: number, radiusExtra = 0): [number, number] {
+    return resolveZone3ActorObstacles(x, z, radiusExtra);
   }
 
   private clampZone4(x: number, z: number): [number, number] {
@@ -5211,6 +7247,7 @@ export class RustMirroredGameWorld {
       x,
       z,
       Boolean(this.biel.inSewer),
+      this.getActiveCharacterFormMeta().collisionRadiusExtra,
     );
   }
 
@@ -5220,9 +7257,10 @@ export class RustMirroredGameWorld {
     x: number,
     z: number,
     inSewer = false,
+    radiusExtra = 0,
   ): [number, number] {
     if (inSewer) {
-      return resolveSewerStaticCollisions(x, z, 0.65);
+      return resolveSewerStaticCollisions(x, z, 0.65 + radiusExtra);
     }
 
     if (prevZ >= -21.2) {
@@ -5232,12 +7270,12 @@ export class RustMirroredGameWorld {
         }
         return [Math.max(-22.0, Math.min(22.0, x)), -21.2];
       }
-      return this.clampZone1(x, z);
+      return this.clampZone1(x, z, radiusExtra);
     }
 
     if (prevZ > -28.0) {
-      if (z >= -21.2) return this.clampZone1(x, z);
-      if (z <= -28.0) return this.clampZone2(x, z);
+      if (z >= -21.2) return this.clampZone1(x, z, radiusExtra);
+      if (z <= -28.0) return this.clampZone2(x, z, radiusExtra);
       return [Math.max(-3.6, Math.min(3.6, x)), z];
     }
 
@@ -5254,12 +7292,12 @@ export class RustMirroredGameWorld {
         }
         return [Math.max(-31.5, Math.min(31.5, x)), -86.5];
       }
-      return this.clampZone2(x, z);
+      return this.clampZone2(x, z, radiusExtra);
     }
 
     if (prevZ > -95.0) {
-      if (z >= -86.5) return this.clampZone2(x, z);
-      if (z <= -95.0) return this.clampZone3(x, z);
+      if (z >= -86.5) return this.clampZone2(x, z, radiusExtra);
+      if (z <= -95.0) return this.clampZone3(x, z, radiusExtra);
       return [Math.max(-4.0, Math.min(4.0, x)), z];
     }
 
@@ -5276,11 +7314,11 @@ export class RustMirroredGameWorld {
         }
         return [Math.max(-44.8, Math.min(44.8, x)), -182.0];
       }
-      return this.clampZone3(x, z);
+      return this.clampZone3(x, z, radiusExtra);
     }
 
     if (prevZ > -192.0) {
-      if (z >= -182.0) return this.clampZone3(x, z);
+      if (z >= -182.0) return this.clampZone3(x, z, radiusExtra);
       if (z <= -192.0) return this.clampZone4(x, z);
       return [Math.max(-4.1, Math.min(4.1, x)), z];
     }
@@ -5975,6 +8013,14 @@ export class RustMirroredGameWorld {
       mode: this.mode,
       devInvincible: this.devTestMode ? this.devInvincible : undefined,
       devEnemiesPassive: this.devTestMode ? this.devEnemiesPassive : undefined,
+      devCharacterForms:
+        this.devTestMode && getCharacterForms(this.biel.character).length > 1
+          ? getCharacterForms(this.biel.character)
+          : undefined,
+      devCurrentFormId:
+        this.devTestMode && getCharacterForms(this.biel.character).length > 1
+          ? this.getActiveCharacterFormMeta().id
+          : undefined,
       quests: sanitizeQuestMap(this.quests),
       nearNpc,
       endgameUnlocked: this.isEndgameUnlocked(),
@@ -5993,6 +8039,25 @@ export class RustMirroredGameWorld {
             timer: Number(Math.max(0, this.biel.francisColossus.timer).toFixed(1)),
           }
         : null,
+      martinsCadenceStacks: this.biel.martinsCadenceStacks ?? 0,
+      martinsCadenceTimer: Number((this.biel.martinsCadenceTimer ?? 0).toFixed(1)),
+      martinsLastStrikeForm: this.biel.martinsLastStrikeForm ?? 'soco',
+      martinsStepReachBuffTimer: Number((this.biel.martinsStepReachBuffTimer ?? 0).toFixed(1)),
+      martinsGuardTimer: Number((this.biel.martinsGuardTimer ?? 0).toFixed(1)),
+      martinsGuardBlocked: Boolean(this.biel.martinsGuardBlocked),
+      martinsGuardCounterTimer: Number((this.biel.martinsGuardCounterTimer ?? 0).toFixed(1)),
+      martinsCapoeiraStep: this.biel.martinsCapoeiraStep ?? 0,
+      martinsUltTimer: Number((this.biel.martinsUltTimer ?? 0).toFixed(1)),
+      martinsUltEmpowered: Boolean(this.biel.martinsUltEmpowered),
+      taigaEssence: Math.floor((this.biel.taigaEssence ?? 0) + 1e-6),
+      taigaTigerForm: Boolean(this.biel.taigaTigerForm),
+      taigaQRecastTimer: Number((this.biel.taigaQRecastTimer ?? 0).toFixed(1)),
+      taigaGuardTimer: Number((this.biel.taigaGuardTimer ?? 0).toFixed(1)),
+      taigaGuardShield: Math.ceil(this.biel.taigaGuardShield ?? 0),
+      taigaGuardStoredEnergy: Math.round(this.biel.taigaGuardStoredEnergy ?? 0),
+      taigaRoarWindupTimer: Number((this.biel.taigaRoarWindupTimer ?? 0).toFixed(1)),
+      taigaPredatorHasteTimer: Number((this.biel.taigaPredatorHasteTimer ?? 0).toFixed(1)),
+      taigaPredatorExecActive: Boolean(this.biel.taigaPredatorExecActive),
       connectedPlayers: [],
     };
   }

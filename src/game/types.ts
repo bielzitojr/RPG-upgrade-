@@ -1,4 +1,16 @@
 import type { PvaDebugHudSummary } from './pva/pvaTypes.ts';
+import type { SlimeSoftBodyConfig } from './slimeSoftBody.ts';
+import type { TigerTailPhysicsConfig } from './tigerTailPhysics.ts';
+
+export type { SlimeSoftBodyConfig, TigerTailPhysicsConfig };
+
+export interface CharacterFormMeta {
+  id: string;
+  label: string;
+  subtitle: string;
+  speedMultiplier: number;
+  collisionRadiusExtra: number;
+}
 
 export type ZoneId = 1 | 2 | 3 | 4 | 5 | 6 | 7;
 
@@ -281,6 +293,8 @@ export interface BielAxiomZone {
   inSewer?: boolean;
 }
 
+export type MartinsStrikeForm = 'soco' | 'cotovelada' | 'chute';
+
 export interface BielSkillRecastState {
   seedActive: boolean;
   portalAwaitingB: boolean;
@@ -288,6 +302,14 @@ export interface BielSkillRecastState {
   temporalRemaining?: number;
   francisColossusActive?: boolean;
   francisColossusRemaining?: number;
+  martinsCapoeiraStep?: number;
+  martinsGuardCounterReady?: boolean;
+  martinsUltActive?: boolean;
+  taigaQRecastActive?: boolean;
+  taigaQRecastRemaining?: number;
+  taigaGuardActive?: boolean;
+  taigaGuardRemaining?: number;
+  taigaTigerForm?: boolean;
 }
 
 export interface FrancisColossusState {
@@ -401,6 +423,26 @@ export interface CharacterState {
   francisMountainShield?: number;
   francisExhaustionTimer?: number;
   francisColossus?: FrancisColossusState | null;
+  martinsCadenceStacks?: number;
+  martinsCadenceTimer?: number;
+  martinsLastStrikeForm?: MartinsStrikeForm;
+  martinsStepReachBuffTimer?: number;
+  martinsGuardTimer?: number;
+  martinsGuardBlocked?: boolean;
+  martinsGuardCounterTimer?: number;
+  martinsCapoeiraStep?: number;
+  martinsUltTimer?: number;
+  martinsUltEmpowered?: boolean;
+  taigaEssence?: number;
+  taigaTigerForm?: boolean;
+  taigaQRecastTimer?: number;
+  taigaGuardTimer?: number;
+  taigaGuardShield?: number;
+  taigaGuardStoredEnergy?: number;
+  taigaRoarWindupTimer?: number;
+  taigaPredatorHasteTimer?: number;
+  taigaPredatorExecActive?: boolean;
+  taigaLeapActive?: boolean;
 }
 
 export interface RemotePlayerState {
@@ -424,6 +466,22 @@ export interface RemotePlayerState {
   francisMountainShield?: number;
   francisExhaustionTimer?: number;
   francisColossus?: FrancisColossusState | null;
+  martinsCadenceStacks?: number;
+  martinsLastStrikeForm?: MartinsStrikeForm;
+  martinsStepReachBuffTimer?: number;
+  martinsGuardTimer?: number;
+  martinsGuardBlocked?: boolean;
+  martinsCapoeiraStep?: number;
+  martinsUltTimer?: number;
+  martinsUltEmpowered?: boolean;
+  taigaEssence?: number;
+  taigaTigerForm?: boolean;
+  taigaGuardTimer?: number;
+  taigaGuardShield?: number;
+  taigaRoarWindupTimer?: number;
+  taigaPredatorHasteTimer?: number;
+  taigaPredatorExecActive?: boolean;
+  taigaLeapActive?: boolean;
 }
 
 export interface ArcaneOrb {
@@ -573,9 +631,12 @@ export interface EnemyState {
   ascensionTier?: number;
   rootTimer?: number;
   suspendTimer?: number;
+  stunTimer?: number;
   portalCooldown?: number;
   bielAnnotations?: BielEnemyAnnotations;
   bielTemporalMark?: BielTemporalMark;
+  taigaHuntMarkTimer?: number;
+  taigaHuntMarkOwnerId?: string;
 }
 
 export interface GroundDrop {
@@ -745,6 +806,26 @@ export type GameEvent =
   | { type: 'FrancisColossusDash'; x: number; z: number; yaw: number; inSewer?: boolean; playerId?: string }
   | { type: 'FrancisColossusQuake'; x: number; z: number; radius: number; inSewer?: boolean; playerId?: string }
   | { type: 'FrancisColossusReturn'; fromX: number; fromZ: number; toX: number; toZ: number; exhausted?: boolean; inSewer?: boolean; playerId?: string }
+  | { type: 'MartinsEmpoweredHit'; form: MartinsStrikeForm; x: number; z: number; yaw: number; heal: number; inSewer?: boolean; playerId?: string }
+  | { type: 'MartinsCapoeiraStrike'; step: 1 | 2 | 3; x: number; z: number; yaw: number; radius: number; accelerated?: boolean; inSewer?: boolean; playerId?: string }
+  | { type: 'MartinsGuardBlock'; x: number; z: number; yaw: number; inSewer?: boolean; playerId?: string }
+  | { type: 'MartinsGuardCounter'; x: number; z: number; yaw: number; radius: number; inSewer?: boolean; playerId?: string }
+  | { type: 'MartinsWorldStep'; fromX: number; fromZ: number; toX: number; toZ: number; yaw: number; waveRadius: number; rangeBuffed: boolean; inSewer?: boolean; playerId?: string }
+  | { type: 'MartinsRodaStep'; step: number; kind: 'soco' | 'cotovelada' | 'joelhada' | 'chute' | 'final'; x: number; z: number; yaw: number; radius: number; empowered?: boolean; inSewer?: boolean; playerId?: string }
+  | { type: 'MartinsRodaInterrupted'; x: number; z: number; inSewer?: boolean; playerId?: string }
+  | { type: 'TaigaTransformed'; x: number; z: number; inSewer?: boolean; playerId?: string }
+  | { type: 'TaigaIncandescentSlash'; step: 1 | 2; x: number; z: number; yaw: number; radius: number; doubleHitCount?: number; inSewer?: boolean; playerId?: string }
+  | { type: 'TaigaGuardianBlast'; x: number; z: number; radius: number; storedEnergy: number; inSewer?: boolean; playerId?: string }
+  | { type: 'TaigaFlameDash'; fromX: number; fromZ: number; toX: number; toZ: number; yaw: number; cdReduced?: boolean; inSewer?: boolean; playerId?: string }
+  | { type: 'TaigaCelestialJudgement'; x: number; z: number; yaw: number; radius: number; inSewer?: boolean; playerId?: string }
+  | { type: 'TaigaTigerClaw'; step: 1 | 2; x: number; z: number; yaw: number; radius: number; markedCount?: number; inSewer?: boolean; playerId?: string }
+  | { type: 'TaigaHuntMarkProc'; x: number; z: number; heal: number; inSewer?: boolean; playerId?: string }
+  | { type: 'TaigaRoarWindup'; x: number; z: number; duration: number; inSewer?: boolean; playerId?: string }
+  | { type: 'TaigaRoarBlast'; x: number; z: number; radius: number; inSewer?: boolean; playerId?: string }
+  | { type: 'TaigaHunterLeap'; fromX: number; fromZ: number; toX: number; toZ: number; yaw: number; radius: number; inSewer?: boolean; playerId?: string }
+  | { type: 'TaigaHunterLeapImpact'; x: number; z: number; radius: number; hitMarked?: boolean; inSewer?: boolean; playerId?: string }
+  | { type: 'TaigaLeapReset'; x: number; z: number; inSewer?: boolean; playerId?: string }
+  | { type: 'TaigaPredatorStep'; kind: 'impact' | 'claw' | 'bite'; x: number; z: number; yaw: number; radius?: number; killed?: boolean; inSewer?: boolean; playerId?: string }
   | { type: 'SkillPurchased'; skill: BielSkillId; cost: number; playerId?: string }
   | { type: 'PlayerJoined'; name: string; platform: PlatformKind; character: CharacterId }
   | { type: 'PlayerLeft'; name: string };
@@ -804,6 +885,10 @@ export interface HudSnapshot {
   devEnemiesPassive?: boolean;
   devBielAnim?: BielAnimationShowcaseId | null;
   devFrancisAnim?: FrancisAnimationShowcaseId | null;
+  devCharacterForms?: CharacterFormMeta[];
+  devCurrentFormId?: string;
+  devTigerTailPhysics?: TigerTailPhysicsConfig;
+  devSlimeSoftBodyConfig?: SlimeSoftBodyConfig;
   quests: QuestStateMap;
   nearNpc: NearbyNpcHudInfo | null;
   nearCityNpc?: NearbyCityNpcHudInfo | null;
@@ -823,6 +908,25 @@ export interface HudSnapshot {
   francisMountainShield?: number;
   francisExhaustionTimer?: number;
   francisColossus?: FrancisColossusState | null;
+  martinsCadenceStacks?: number;
+  martinsCadenceTimer?: number;
+  martinsLastStrikeForm?: MartinsStrikeForm;
+  martinsStepReachBuffTimer?: number;
+  martinsGuardTimer?: number;
+  martinsGuardBlocked?: boolean;
+  martinsGuardCounterTimer?: number;
+  martinsCapoeiraStep?: number;
+  martinsUltTimer?: number;
+  martinsUltEmpowered?: boolean;
+  taigaEssence?: number;
+  taigaTigerForm?: boolean;
+  taigaQRecastTimer?: number;
+  taigaGuardTimer?: number;
+  taigaGuardShield?: number;
+  taigaGuardStoredEnergy?: number;
+  taigaRoarWindupTimer?: number;
+  taigaPredatorHasteTimer?: number;
+  taigaPredatorExecActive?: boolean;
   roomCode?: string;
   connectedPlayers: Array<{
     id: string;
@@ -866,6 +970,26 @@ export interface CrossplayRoomStatePayload {
       francisMountainShield?: number;
       francisExhaustionTimer?: number;
       francisColossus?: FrancisColossusState | null;
+      martinsCadenceStacks?: number;
+      martinsCadenceTimer?: number;
+      martinsLastStrikeForm?: MartinsStrikeForm;
+      martinsStepReachBuffTimer?: number;
+      martinsGuardTimer?: number;
+      martinsGuardBlocked?: boolean;
+      martinsGuardCounterTimer?: number;
+      martinsCapoeiraStep?: number;
+      martinsUltTimer?: number;
+      martinsUltEmpowered?: boolean;
+      taigaEssence?: number;
+      taigaTigerForm?: boolean;
+      taigaGuardTimer?: number;
+      taigaGuardShield?: number;
+      taigaGuardStoredEnergy?: number;
+      taigaQRecastTimer?: number;
+      taigaRoarWindupTimer?: number;
+      taigaPredatorHasteTimer?: number;
+      taigaPredatorExecActive?: boolean;
+      taigaLeapActive?: boolean;
     }
   >;
   orbs: ArcaneOrb[];
@@ -876,6 +1000,15 @@ export interface CrossplayRoomStatePayload {
   chests?: ChestState[];
   bielPortals?: BielPortalPair[];
   bielAxiomZones?: BielAxiomZone[];
+  taigaFireZones?: Array<{
+    id: number;
+    ownerId: string;
+    x: number;
+    z: number;
+    radius: number;
+    remaining: number;
+    inSewer?: boolean;
+  }>;
   zone1BossDefeated: boolean;
   zone2BossDefeated: boolean;
   zone3BossDefeated?: boolean;

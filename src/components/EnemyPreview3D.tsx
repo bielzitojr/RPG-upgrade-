@@ -1,12 +1,24 @@
 import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { createEnemyMesh, EnemyRig } from '../game/models';
+import {
+  applySlimeSoftBodyPose,
+  createEnemyMesh,
+  EnemyRig,
+  preloadSlimeModel,
+} from '../game/models';
 import {
   DEFAULT_PRO_PIXELIZER_SETTINGS,
   ProPixelizerEffect,
   ProPixelizerSettings,
 } from '../game/proPixelizer';
+import {
+  createSlimeSoftBodyState,
+  DEFAULT_SLIME_SOFT_BODY_CONFIG,
+  resetSlimeSoftBodyState,
+  SlimeSoftBodyState,
+  stepSlimeSoftBodyPhysics,
+} from '../game/slimeSoftBody';
 import { createContactShadowTexture } from '../game/textures';
 import { EnemyKind } from '../game/types';
 
@@ -62,11 +74,14 @@ function getCameraFraming(kind: EnemyKind): {
 }
 
 function disposeRigObject(scene: THREE.Scene, rig: EnemyRig): void {
+  rig.group.userData.__disposed = true;
   scene.remove(rig.group);
   rig.group.traverse((obj) => {
     if ((obj as THREE.Mesh).isMesh) {
       const m = obj as THREE.Mesh;
-      m.geometry?.dispose();
+      if (!m.geometry?.userData?.__sharedGlbAsset) {
+        m.geometry?.dispose();
+      }
       if (Array.isArray(m.material)) {
         m.material.forEach((mt) => mt.dispose());
       } else {
@@ -77,6 +92,7 @@ function disposeRigObject(scene: THREE.Scene, rig: EnemyRig): void {
 }
 
 function prepareRigOpacity(rig: EnemyRig): void {
+  rig.group.userData.__deathOpacityPrepared = true;
   rig.group.traverse((obj) => {
     if ((obj as THREE.Mesh).isMesh) {
       const m = obj as THREE.Mesh;
@@ -125,6 +141,11 @@ export function EnemyPreview3D({
   const animModeRef = useRef<EnemyAnimMode>(animMode);
   const proPixelizerRef = useRef<ProPixelizerSettings>(proPixelizer);
   const elapsedRef = useRef(0);
+  const slimeClockRef = useRef(0);
+  const slimeTravelDistRef = useRef(0);
+  const slimePrevAtkImpactRef = useRef(false);
+  const slimePrevDeathShockRef = useRef(false);
+  const slimeSoftBodyRef = useRef<SlimeSoftBodyState>(createSlimeSoftBodyState());
   const yawRef = useRef(0.45);
   const deathLoopCountRef = useRef(0);
   const prevKindRef = useRef<EnemyKind>(enemyKind);
@@ -140,6 +161,11 @@ export function EnemyPreview3D({
     animModeRef.current = animMode;
     framingRef.current = getCameraFraming(enemyKind);
     elapsedRef.current = 0;
+    slimeClockRef.current = 0;
+    slimeTravelDistRef.current = 0;
+    slimePrevAtkImpactRef.current = false;
+    slimePrevDeathShockRef.current = false;
+    resetSlimeSoftBodyState(slimeSoftBodyRef.current);
     deathLoopCountRef.current = 0;
     if (kindChanged) {
       yawRef.current = 0.45;
@@ -259,6 +285,7 @@ export function EnemyPreview3D({
     const shadowTex = createContactShadowTexture();
     shadowTexRef.current = shadowTex;
 
+    void preloadSlimeModel();
     const initialRig = createEnemyMesh(kindRef.current, shadowTex);
     initialRig.hpBarGroup.visible = false;
     initialRig.group.userData.ppCategory = 'actor';
@@ -346,6 +373,7 @@ export function EnemyPreview3D({
       if (mode !== 'parado') {
         elapsedRef.current += dt;
       }
+      slimeClockRef.current += dt;
       const elapsed = elapsedRef.current;
 
       if (!dragging && (mode === 'movimento' || mode === 'ataque')) {
@@ -386,6 +414,8 @@ export function EnemyPreview3D({
           const loopIndex = Math.floor(elapsed / loopPeriod);
           if (loopIndex !== deathLoopCountRef.current) {
             deathLoopCountRef.current = loopIndex;
+            slimePrevDeathShockRef.current = false;
+            resetSlimeSoftBodyState(slimeSoftBodyRef.current);
             disposeRigObject(scene, activeRig);
             const freshRig = createEnemyMesh(kind, shadowTex);
             freshRig.hpBarGroup.visible = false;
@@ -401,58 +431,55 @@ export function EnemyPreview3D({
           const p = Math.min(1, localT / duration);
 
           if (kind === 'SlimeMusgo' && activeRig.slimeParts) {
-            const { domeGroup, puddleRing, sproutGroup, bubbles } =
-              activeRig.slimeParts;
+            const { domeGroup, puddleRing } = activeRig.slimeParts;
             let fade = 1;
+            let hopY = 0;
+            let deathMelt = 0;
+            let externalImpact = 0;
             if (p < 0.22) {
               const t = p / 0.22;
               const ease = Math.sin((t * Math.PI) / 2);
-              const wobble = Math.sin(t * Math.PI * 5) * 0.08 * (1 - t);
-              activeRig.bodyGroup.position.y = Math.sin(t * Math.PI) * 0.08;
-              domeGroup.scale.set(
-                1 + 0.28 * ease + wobble,
-                1 - 0.44 * ease,
-                1 + 0.28 * ease - wobble,
-              );
-              domeGroup.rotation.x = -0.14 * ease;
-              puddleRing.scale.set(1 + 0.16 * ease, 1, 1 + 0.16 * ease);
-              sproutGroup.rotation.z = 0.25 * ease;
+              hopY = Math.sin(t * Math.PI) * 0.08;
+              deathMelt = 0.22 * ease;
+              if (!slimePrevDeathShockRef.current) {
+                slimePrevDeathShockRef.current = true;
+                externalImpact = 1.25;
+              }
+              puddleRing?.scale.set(1 + 0.16 * ease, 1, 1 + 0.16 * ease);
             } else if (p < 0.72) {
               const t = (p - 0.22) / 0.5;
               const melt = 1 - Math.pow(1 - t, 2);
-              activeRig.bodyGroup.position.y = 0;
-              domeGroup.scale.set(
-                THREE.MathUtils.lerp(1.28, 1.56, melt),
-                THREE.MathUtils.lerp(0.56, 0.07, melt),
-                THREE.MathUtils.lerp(1.28, 1.56, melt),
-              );
-              domeGroup.rotation.x = THREE.MathUtils.lerp(-0.14, 0.04, melt);
-              puddleRing.scale.set(
+              deathMelt = THREE.MathUtils.lerp(0.22, 0.9, melt);
+              puddleRing?.scale.set(
                 THREE.MathUtils.lerp(1.16, 1.72, melt),
                 THREE.MathUtils.lerp(1, 0.45, melt),
                 THREE.MathUtils.lerp(1.16, 1.72, melt),
               );
-              sproutGroup.rotation.z = THREE.MathUtils.lerp(0.25, 1.48, melt);
-              sproutGroup.rotation.x = 0.65 * melt;
-              const bubbleScale = Math.max(0.01, 1 - melt * 1.15);
-              for (const b of bubbles) {
-                b.scale.setScalar(bubbleScale);
-              }
             } else {
               const t = (p - 0.72) / 0.28;
               fade = 1 - t;
-              domeGroup.scale.set(
-                1.56 + 0.14 * t,
-                Math.max(0.02, 0.07 * (1 - t)),
-                1.56 + 0.14 * t,
-              );
-              puddleRing.scale.set(1.72 + 0.16 * t, 0.35, 1.72 + 0.16 * t);
-              sproutGroup.rotation.z = 1.48;
-              sproutGroup.rotation.x = 0.65;
-              for (const b of bubbles) {
-                b.scale.setScalar(0.01);
-              }
+              deathMelt = THREE.MathUtils.lerp(0.9, 1.0, t);
+              puddleRing?.scale.set(1.72 + 0.16 * t, 0.35, 1.72 + 0.16 * t);
             }
+            activeRig.bodyGroup.position.y = hopY;
+            domeGroup.scale.set(1, 1, 1);
+            domeGroup.rotation.x = 0;
+            const frame = stepSlimeSoftBodyPhysics(
+              slimeSoftBodyRef.current,
+              {
+                dt,
+                elapsed: slimeClockRef.current,
+                worldX: 0,
+                worldZ: 0,
+                yaw: yawRef.current,
+                verticalY: hopY,
+                isAirborne: hopY > 0.03,
+                externalImpact,
+                deathMelt,
+              },
+              DEFAULT_SLIME_SOFT_BODY_CONFIG,
+            );
+            applySlimeSoftBodyPose(activeRig.slimeParts, frame);
             setRigDeathOpacity(activeRig, localT >= duration ? 0 : fade);
           } else if (kind === 'GolemBroto' && activeRig.golemParts) {
             const {
@@ -1246,74 +1273,97 @@ export function EnemyPreview3D({
             }
             setRigDeathOpacity(activeRig, localT >= duration ? 0 : fade);
           }
+        } else if (mode === 'parado' && kind === 'SlimeMusgo' && activeRig.slimeParts) {
+          const frame = stepSlimeSoftBodyPhysics(
+            slimeSoftBodyRef.current,
+            {
+              dt,
+              elapsed: slimeClockRef.current,
+              worldX: 0,
+              worldZ: 0,
+              yaw: yawRef.current,
+              verticalY: 0,
+              isAirborne: false,
+              deathMelt: 0,
+            },
+            DEFAULT_SLIME_SOFT_BODY_CONFIG,
+          );
+          applySlimeSoftBodyPose(activeRig.slimeParts, frame);
+          activeRig.bodyGroup.position.y = 0;
+          activeRig.slimeParts.domeGroup.scale.set(1, 1, 1);
+          activeRig.slimeParts.domeGroup.position.z = 0;
+          activeRig.slimeParts.domeGroup.rotation.x = 0;
         } else if (mode !== 'parado') {
           if (kind === 'SlimeMusgo' && activeRig.slimeParts) {
             let hopY = 0;
-            let squashY = 1;
-            let squashXZ = 1;
-            let pitch = 0;
             let lungeZ = 0;
-            let sproutPitch = 0;
+            let externalImpact = 0;
+            let virtualX = 0;
+            let virtualZ = 0;
 
             if (mode === 'movimento') {
+              slimeTravelDistRef.current += dt * 2.1;
+              virtualX = Math.sin(yawRef.current) * slimeTravelDistRef.current;
+              virtualZ = Math.cos(yawRef.current) * slimeTravelDistRef.current;
               const s = Math.sin(elapsed * 5.7);
               if (s > 0) {
                 hopY = Math.pow(s, 0.8) * 0.34;
-                squashY = 1 + s * 0.22;
-                squashXZ = 1 - s * 0.12;
-                pitch = 0.14 * s;
-                sproutPitch = -0.28 * s;
-              } else {
-                const sq = -s;
-                squashY = 1 - sq * 0.22;
-                squashXZ = 1 + sq * 0.18;
-                sproutPitch = 0.26 * sq;
               }
             } else {
               const cycle = elapsed % 1.25;
               const p = Math.min(1, cycle / 0.75);
               if (p < 0.25) {
                 const t = p / 0.25;
-                squashY = 1 - 0.32 * t;
-                squashXZ = 1 + 0.24 * t;
-                pitch = -0.2 * t;
                 lungeZ = -0.1 * t;
+                slimePrevAtkImpactRef.current = false;
               } else if (p < 0.65) {
                 const t = (p - 0.25) / 0.4;
                 const arc = Math.sin(t * Math.PI);
                 hopY = arc * 0.36;
                 lungeZ = Math.sin(t * Math.PI * 0.85) * 0.42;
-                pitch = 0.38 * arc;
-                squashY = 1 + 0.28 * arc;
-                squashXZ = 1 - 0.14 * arc;
-                sproutPitch = -0.4 * arc;
               } else if (p < 1.0) {
                 const t = (p - 0.65) / 0.35;
-                const impact = Math.sin(t * Math.PI);
                 lungeZ = (1 - t) * 0.14;
-                squashY = 1 - 0.26 * impact;
-                squashXZ = 1 + 0.22 * impact;
-                sproutPitch = 0.5 * impact;
+                if (!slimePrevAtkImpactRef.current) {
+                  slimePrevAtkImpactRef.current = true;
+                  externalImpact = 1.15;
+                }
+              } else {
+                slimePrevAtkImpactRef.current = false;
               }
+              virtualX = Math.sin(yawRef.current) * lungeZ;
+              virtualZ = Math.cos(yawRef.current) * lungeZ;
             }
 
+            const frame = stepSlimeSoftBodyPhysics(
+              slimeSoftBodyRef.current,
+              {
+                dt,
+                elapsed: slimeClockRef.current,
+                worldX: virtualX,
+                worldZ: virtualZ,
+                yaw: yawRef.current,
+                verticalY: hopY,
+                isAirborne: hopY > 0.04,
+                externalImpact,
+                deathMelt: 0,
+              },
+              DEFAULT_SLIME_SOFT_BODY_CONFIG,
+            );
+            applySlimeSoftBodyPose(activeRig.slimeParts, frame);
+
             activeRig.bodyGroup.position.y = hopY;
-            const { domeGroup, puddleRing, sproutGroup, bubbles } =
-              activeRig.slimeParts;
-            domeGroup.scale.set(squashXZ, squashY, squashXZ);
+            const { domeGroup, puddleRing } = activeRig.slimeParts;
+            domeGroup.scale.set(1, 1, 1);
             domeGroup.position.z = lungeZ;
-            domeGroup.rotation.x = pitch;
+            domeGroup.rotation.x = 0;
 
-            const puddleScale = squashXZ * (1 - Math.min(0.35, hopY * 0.65));
-            puddleRing.scale.set(puddleScale, 1, puddleScale);
-            puddleRing.position.z = lungeZ * 0.6;
-
-            sproutGroup.rotation.x = sproutPitch;
-            sproutGroup.rotation.z = Math.sin(elapsed * 4.2) * 0.12;
-            if (bubbles[0])
-              bubbles[0].position.y = 0.52 + Math.sin(elapsed * 4.0) * 0.06;
-            if (bubbles[1])
-              bubbles[1].position.y = 0.32 + Math.cos(elapsed * 3.5) * 0.05;
+            const puddleScale =
+              frame.squashXZ * (1 - Math.min(0.35, hopY * 0.65));
+            if (puddleRing) {
+              puddleRing.scale.set(puddleScale, 1, puddleScale);
+              puddleRing.position.z = lungeZ * 0.6;
+            }
           } else if (kind === 'GolemBroto' && activeRig.golemParts) {
             let bodyY = 0;
             let leftLegRotX = 0;
@@ -2212,7 +2262,9 @@ export function EnemyPreview3D({
       scene.traverse((obj) => {
         if ((obj as THREE.Mesh).isMesh) {
           const m = obj as THREE.Mesh;
-          m.geometry?.dispose();
+          if (!m.geometry?.userData?.__sharedGlbAsset) {
+            m.geometry?.dispose();
+          }
           if (Array.isArray(m.material)) {
             m.material.forEach((mt) => mt.dispose());
           } else {

@@ -577,15 +577,15 @@ export function resolveSingleForestCollisions(
   ];
 }
 
-function inWestGateOpening(z: number): boolean {
+export function inWestGateOpening(z: number): boolean {
   return Math.abs(z - CITY_GATE_WEST.z) <= CITY_GATE_WEST.halfOpening;
 }
 
-function inEastGateOpening(z: number): boolean {
+export function inEastGateOpening(z: number): boolean {
   return Math.abs(z - CITY_GATE_EAST.z) <= CITY_GATE_EAST.halfOpening;
 }
 
-function inNorthGateOpening(x: number): boolean {
+export function inNorthGateOpening(x: number): boolean {
   return Math.abs(x - CITY_GATE_NORTH.x) <= CITY_GATE_NORTH.halfOpening;
 }
 

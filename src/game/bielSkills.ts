@@ -297,47 +297,47 @@ export const HERO_SKILL_META: Record<
   martins: {
     bolaDeFogo: {
       id: 'bolaDeFogo',
-      hotkey: '1',
-      name: 'Punho Meteoro',
-      shortName: 'Meteoro',
-      cooldown: 4.5,
-      cost: 120,
+      hotkey: '1 · Q',
+      name: 'Sequência de Capoeira',
+      shortName: 'Q · Capoeira',
+      cooldown: 6.0,
+      cost: 60,
       description:
-        'Projeta uma onda flamejante de impacto que explode no alvo e incendeia inimigos próximos.',
+        'Executa soco direto rápido, cotovelada giratória (+dano) e chute circular em área com leve empurrão. Reative Q para acelerar os golpes seguintes; acertar os 3 no mesmo inimigo concede +1 Cadência.',
       accentColor: '#f59e0b',
     },
     estacaDeGelo: {
       id: 'estacaDeGelo',
-      hotkey: '2',
-      name: 'Investida Sônica',
-      shortName: 'Sônica',
-      cooldown: 5.0,
-      cost: 180,
+      hotkey: '2 · W',
+      name: 'Guarda de Ferro',
+      shortName: 'W · Guarda',
+      cooldown: 8.5,
+      cost: 90,
       description:
-        'Dispara um golpe de pressão comprimida que perfura inimigos em linha e os desacelera.',
-      accentColor: '#fbbf24',
+        'Cruza os braços reduzindo dano frontal e bloqueando parcialmente ataques e projéteis vindos da frente (costas expostas). Ao bloquear, reative W para contra-atacar com cotovelada e soco no abdômen (+2 Cadência).',
+      accentColor: '#eab308',
     },
     laminaDeAgua: {
       id: 'laminaDeAgua',
-      hotkey: '3',
-      name: 'Onda de Choque',
-      shortName: 'Choque',
-      cooldown: 4.8,
-      cost: 220,
+      hotkey: '3 · E',
+      name: 'Passo Entre Mundos',
+      shortName: 'E · Passo',
+      cooldown: 10.0,
+      cost: 120,
       description:
-        'Libera uma onda marcial larga que atravessa e arremessa inimigos com alto recuo.',
-      accentColor: '#f97316',
+        'Toca o chão e teletransporta em clarão branco e dourado até a posição escolhida, liberando onda de energia leve. Ganha alcance no próximo ataque perto de inimigos e preserva 5 cargas de Cadência.',
+      accentColor: '#fde047',
     },
     chuvaDePedras: {
       id: 'chuvaDePedras',
-      hotkey: '4',
-      name: 'Fúria Sísmica',
-      shortName: 'Sísmica',
-      cooldown: 7.6,
-      cost: 320,
+      hotkey: '4 · R',
+      name: 'Roda de Combate',
+      shortName: 'R · Roda',
+      cooldown: 18.0,
+      cost: 180,
       description:
-        'Desencadeia tremores sucessivos na área alvo, esmagando e afastando inimigos cercados.',
-      accentColor: '#ea580c',
+        'Abre uma roda afro-brasileira no chão e desfere socos, cotoveladas, joelhadas e chutes direcionáveis pelo cursor, encerrando em chute descendente com onda de choque (maior com 5 cargas). Interrompível por controle.',
+      accentColor: '#f97316',
     },
   },
   francis: {
@@ -573,47 +573,47 @@ export const HERO_SKILL_META: Record<
   taiga: {
     bolaDeFogo: {
       id: 'bolaDeFogo',
-      hotkey: '1',
-      name: 'Rugido Ardente',
-      shortName: 'Rugido',
-      cooldown: 4.5,
-      cost: 120,
+      hotkey: '1 · Q',
+      name: 'Corte Incandescente',
+      shortName: 'Q · Corte',
+      cooldown: 6.5,
+      cost: 60,
       description:
-        'Projeta uma rajada selvagem que explode ao atingir o alvo e aplica dano contínuo.',
-      accentColor: '#34d399',
+        'Encanta as duas lâminas da foice com fogo divino em um corte circular (dano físico + mágico e queimadura; acertar com as duas lâminas causa dano extra). Reative para cortar na direção oposta.',
+      accentColor: '#fb923c',
     },
     estacaDeGelo: {
       id: 'estacaDeGelo',
-      hotkey: '2',
-      name: 'Presa da Tundra',
-      shortName: 'Presa',
-      cooldown: 5.0,
-      cost: 180,
+      hotkey: '2 · W',
+      name: 'Bênção da Guardiã',
+      shortName: 'W · Bênção',
+      cooldown: 8.5,
+      cost: 90,
       description:
-        'Dispara uma lança gélida que perfura vários inimigos em linha e os desacelera.',
-      accentColor: '#6ee7b7',
+        'Cria escudo temporário com resistência a danos enquanto ativo. Sofrer dano acumula energia divina e, ao terminar ou reativar, libera uma explosão mágica ao redor.',
+      accentColor: '#fbbf24',
     },
     laminaDeAgua: {
       id: 'laminaDeAgua',
-      hotkey: '3',
-      name: 'Golpe de Vendaval',
-      shortName: 'Vendaval',
-      cooldown: 4.8,
-      cost: 220,
+      hotkey: '3 · E',
+      name: 'Investida Flamejante',
+      shortName: 'E · Investida',
+      cooldown: 9.0,
+      cost: 120,
       description:
-        'Varre a área frontal com uma onda cortante que empurra todos os inimigos.',
-      accentColor: '#10b981',
+        'Avança rapidamente arrastando a foice, ferindo inimigos atravessados e deixando um rastro de fogo contínuo. Atingir inimigos reduz parcialmente a recarga.',
+      accentColor: '#f97316',
     },
     chuvaDePedras: {
       id: 'chuvaDePedras',
-      hotkey: '4',
-      name: 'Avalanche Primitiva',
-      shortName: 'Avalanche',
-      cooldown: 7.6,
-      cost: 320,
+      hotkey: '4 · R',
+      name: 'Julgamento Celestial',
+      shortName: 'R · Julgamento',
+      cooldown: 16.0,
+      cost: 180,
       description:
-        'Desencadeia quedas de rochas sucessivas na área alvo para esmagar os inimigos.',
-      accentColor: '#059669',
+        'Concentra energia divina nas lâminas e desfere um golpe devastador à frente com dano ampliado pela vida perdida, bônus no centro e breve lentidão.',
+      accentColor: '#fde047',
     },
   },
   teka: {
@@ -744,6 +744,123 @@ export const FRANCIS_PASSIVE_META: FrancisPassiveMeta = {
   ],
 };
 
+export interface MartinsPassiveMeta {
+  name: string;
+  badge: string;
+  summary: string;
+  effects: Array<{
+    key: string;
+    title: string;
+    description: string;
+    accentColor: string;
+  }>;
+}
+
+export const MARTINS_PASSIVE_META: MartinsPassiveMeta = {
+  name: 'Cadência Ancestral',
+  badge: 'Passiva · Ritmo de Combate',
+  summary:
+    'Cada ataque básico contra um inimigo concede 1 carga de Cadência (máx. 5), aumentando a velocidade de ataque. Com 5 cargas, o próximo ataque é fortalecido (dano extra + cura) e muda de animação conforme o golpe anterior: soco, cotovelada ou chute.',
+  effects: [
+    {
+      key: 'ritmo',
+      title: 'Ritmo & Velocidade (até 5 cargas)',
+      description:
+        'Acertar golpes mantém o ritmo ativo (+8% de velocidade de ataque por carga). Ficar sem acertar faz as cargas decaírem gradualmente.',
+      accentColor: '#fbbf24',
+    },
+    {
+      key: 'golpe_fortalecido',
+      title: 'Golpe Fortalecido (5 cargas)',
+      description:
+        'Causa dano adicional, cura parte da vida e varia entre soco, cotovelada ou chute de acordo com o golpe anterior. E preserva as 5 cargas.',
+      accentColor: '#f59e0b',
+    },
+  ],
+};
+
+export interface TaigaPassiveMeta {
+  name: string;
+  badge: string;
+  summary: string;
+  effects: Array<{
+    key: string;
+    title: string;
+    description: string;
+    accentColor: string;
+  }>;
+}
+
+export const TAIGA_PASSIVE_META: TaigaPassiveMeta = {
+  name: 'Instinto da Divindade',
+  badge: 'Passiva · Essência & Transformação',
+  summary:
+    'Causar dano com ataques básicos e habilidades concede Essência da Caçada (mais essência corpo a corpo e em eliminações). Ao atingir 100%, Taiga transforma-se permanentemente em tigresa sobrenatural, substituindo suas habilidades.',
+  effects: [
+    {
+      key: 'essencia',
+      title: 'Essência da Caçada (0% → 100%)',
+      description:
+        'Golpes corpo a corpo e participações em eliminações aceleram o ganho de Essência até desbloquear a forma de Predadora.',
+      accentColor: '#fb923c',
+    },
+    {
+      key: 'forma_tigresa',
+      title: 'Tigresa Sobrenatural (Permanente)',
+      description:
+        'Substitui Q, W, E e R por habilidades de predadora e aplica Marca de Caça (atacar alvos marcados causa dano adicional e cura).',
+      accentColor: '#34d399',
+    },
+  ],
+};
+
+export const TAIGA_TIGER_SKILLS: Record<BielSkillId, BielSkillMeta> = {
+  bolaDeFogo: {
+    id: 'bolaDeFogo',
+    hotkey: '1 · Q',
+    name: 'Garras da Predadora',
+    shortName: 'Q · Garras',
+    cooldown: 5.0,
+    cost: 60,
+    description:
+      'Executa um corte horizontal e um corte cruzado (+dano). Acertar ambos no mesmo inimigo aplica Marca de Caça; atacar marcados causa dano extra e cura.',
+    accentColor: '#34d399',
+  },
+  estacaDeGelo: {
+    id: 'estacaDeGelo',
+    hotkey: '2 · W',
+    name: 'Rugido da Divindade',
+    shortName: 'W · Rugido',
+    cooldown: 9.5,
+    cost: 90,
+    description:
+      'Após breve preparação, libera um rugido sobrenatural que causa dano mágico em área, atordoa os inimigos e aplica Marca de Caça.',
+    accentColor: '#fde047',
+  },
+  laminaDeAgua: {
+    id: 'laminaDeAgua',
+    hotkey: '3 · E',
+    name: 'Salto do Caçador',
+    shortName: 'E · Salto',
+    cooldown: 10.5,
+    cost: 120,
+    description:
+      'Salta sobre obstáculos baixos e unidades (sem atravessar paredes grandes), causando dano ao aterrissar e dano extra em marcados. Eliminar reduz muito a recarga.',
+    accentColor: '#10b981',
+  },
+  chuvaDePedras: {
+    id: 'chuvaDePedras',
+    hotkey: '4 · R',
+    name: 'Execução do Predador',
+    shortName: 'R · Execução',
+    cooldown: 16.0,
+    cost: 180,
+    description:
+      'Avança sobre um inimigo próximo em perseguição sobrenatural com cortes de garra e mordida divina final escalada pela vida perdida. Eliminar cura e acelera.',
+    accentColor: '#fb7185',
+  },
+};
+
 export const FRANCIS_COLOSSUS_SKILLS: Record<BielSkillId, BielSkillMeta> = {
   bolaDeFogo: {
     id: 'bolaDeFogo',
@@ -803,9 +920,13 @@ export function getEffectiveHeroSkillMeta(
   character: CharacterId | undefined,
   skillId: BielSkillId,
   francisColossusActive?: boolean,
+  taigaTigerForm?: boolean,
 ): BielSkillMeta {
   if (character === 'francis' && francisColossusActive) {
     return FRANCIS_COLOSSUS_SKILLS[skillId];
+  }
+  if (character === 'taiga' && taigaTigerForm) {
+    return TAIGA_TIGER_SKILLS[skillId];
   }
   return getHeroSkillMeta(character, skillId);
 }

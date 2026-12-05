@@ -1,4 +1,9 @@
-import type { AttackStyle, CharacterId, SpeciesKind } from './types.ts';
+import type {
+  AttackStyle,
+  CharacterFormMeta,
+  CharacterId,
+  SpeciesKind,
+} from './types.ts';
 
 export interface CharacterProfile {
   id: CharacterId;
@@ -166,10 +171,11 @@ export const CHARACTERS: Record<CharacterId, CharacterProfile> = {
     id: 'taiga',
     name: 'Taiga',
     species: 'Humana',
-    role: 'Fera Selvagem',
+    role: 'A Caçadora Divina',
     attackStyle: 'corpo_a_corpo',
-    attackName: 'Garras da Tundra',
-    attackDescription: 'Investidas ferozes corpo a corpo com cortes velozes e ágeis.',
+    attackName: 'Foice Dupla / Garras Divinas',
+    attackDescription:
+      'Golpes amplos com foice dupla encantada; ao atingir 100% de Essência, transforma-se permanentemente em tigresa sobrenatural.',
     baseHp: 118,
     baseSpeed: 7.2,
     baseDamage: 26,
@@ -226,3 +232,34 @@ export const CHARACTER_LIST: CharacterProfile[] = [
   CHARACTERS.teka,
   CHARACTERS.theo,
 ];
+
+const DEFAULT_SINGLE_FORM: CharacterFormMeta = {
+  id: 'padrao',
+  label: 'Forma Padrão',
+  subtitle: 'Forma Única',
+  speedMultiplier: 1.0,
+  collisionRadiusExtra: 0,
+};
+
+export const CHARACTER_FORMS: Partial<Record<CharacterId, CharacterFormMeta[]>> = {
+  taiga: [
+    {
+      id: 'humana',
+      label: 'Forma Humana',
+      subtitle: 'Paladina (Foice Dupla)',
+      speedMultiplier: 1.0,
+      collisionRadiusExtra: 0,
+    },
+    {
+      id: 'tigre',
+      label: 'Forma de Tigre',
+      subtitle: 'Predadora (Quadrúpede)',
+      speedMultiplier: 1.08,
+      collisionRadiusExtra: 0.14,
+    },
+  ],
+};
+
+export function getCharacterForms(character: CharacterId): CharacterFormMeta[] {
+  return CHARACTER_FORMS[character] ?? [DEFAULT_SINGLE_FORM];
+}

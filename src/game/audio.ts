@@ -1,4 +1,4 @@
-import { BielSkillId, CharacterId } from './types';
+import { BielSkillId, CharacterId, MartinsStrikeForm } from './types';
 
 class SoundEngine {
   private ctx: AudioContext | null = null;
@@ -47,7 +47,7 @@ class SoundEngine {
     osc.stop(now + duration + 0.02);
   }
 
-  public playAttack(character: CharacterId, comboStep = 1): void {
+  public playAttack(character: CharacterId, comboStep = 1, tigerForm = false): void {
     if (character === 'biel' || character === 'theo') {
       this.playTone(620, 290, 0.14, 'sine', 0.09);
       this.playTone(940, 480, 0.11, 'triangle', 0.05);
@@ -57,7 +57,22 @@ class SoundEngine {
     } else if (character === 'anchie') {
       this.playTone(760, 420, 0.12, 'triangle', 0.08);
       this.playTone(1240, 680, 0.09, 'sine', 0.05, 0.015);
-    } else if (character === 'ely' || character === 'taiga' || character === 'teka') {
+    } else if (character === 'taiga') {
+      if (tigerForm) {
+        if (comboStep === 3) {
+          this.playTone(580, 140, 0.16, 'sawtooth', 0.12);
+          this.playTone(940, 240, 0.14, 'triangle', 0.09, 0.02);
+        } else {
+          this.playTone(490, 155, 0.11, 'sawtooth', 0.1);
+          this.playTone(810, 260, 0.09, 'triangle', 0.065, 0.015);
+        }
+      } else {
+        // Foice dupla divina
+        const boost = comboStep === 3 ? 1.18 : comboStep === 2 ? 1.06 : 1.0;
+        this.playTone(320 * boost, 640 * boost, 0.12, 'triangle', 0.1);
+        this.playTone(720 * boost, 230, 0.14, 'sawtooth', 0.08, 0.02);
+      }
+    } else if (character === 'ely' || character === 'teka') {
       // Combo de 3 golpes ágeis crescentes
       if (comboStep === 3) {
         this.playTone(620, 170, 0.16, 'sawtooth', 0.1);
@@ -124,7 +139,48 @@ class SoundEngine {
     this.playTone(587, 1174, 0.24, 'triangle', 0.08, 0.06);
   }
 
-  public playBielSkill(skill: BielSkillId, character?: CharacterId): void {
+  public playBielSkill(skill: BielSkillId, character?: CharacterId, tigerForm = false): void {
+    if (character === 'taiga') {
+      if (tigerForm) {
+        switch (skill) {
+          case 'bolaDeFogo':
+            this.playTone(540, 170, 0.13, 'sawtooth', 0.11, 0);
+            this.playTone(720, 210, 0.14, 'sawtooth', 0.11, 0.14);
+            return;
+          case 'estacaDeGelo':
+            this.playTone(170, 115, 0.25, 'triangle', 0.12, 0);
+            this.playTone(240, 460, 0.22, 'sine', 0.08, 0.12);
+            return;
+          case 'laminaDeAgua':
+            this.playTone(320, 820, 0.18, 'triangle', 0.12, 0);
+            this.playTone(540, 260, 0.16, 'sine', 0.08, 0.05);
+            return;
+          case 'chuvaDePedras':
+            this.playTone(260, 740, 0.2, 'sawtooth', 0.13, 0);
+            this.playTone(140, 48, 0.24, 'triangle', 0.14, 0.04);
+            return;
+        }
+      } else {
+        switch (skill) {
+          case 'bolaDeFogo':
+            this.playTone(280, 620, 0.16, 'triangle', 0.11, 0);
+            this.playTone(580, 190, 0.18, 'sawtooth', 0.09, 0.03);
+            return;
+          case 'estacaDeGelo':
+            this.playTone(440, 880, 0.18, 'sine', 0.1, 0);
+            this.playTone(660, 1320, 0.2, 'triangle', 0.08, 0.04);
+            return;
+          case 'laminaDeAgua':
+            this.playTone(340, 920, 0.17, 'sawtooth', 0.1, 0);
+            this.playTone(220, 92, 0.22, 'triangle', 0.1, 0.03);
+            return;
+          case 'chuvaDePedras':
+            this.playTone(140, 42, 0.34, 'triangle', 0.15, 0);
+            this.playTone(480, 960, 0.26, 'sine', 0.09, 0.05);
+            return;
+        }
+      }
+    }
     if (character === 'francis') {
       switch (skill) {
         case 'bolaDeFogo':
@@ -162,6 +218,26 @@ class SoundEngine {
         case 'chuvaDePedras':
           this.playTone(220, 440, 0.28, 'sine', 0.1, 0);
           this.playTone(330, 660, 0.26, 'triangle', 0.075, 0.06);
+          return;
+      }
+    }
+    if (character === 'martins') {
+      switch (skill) {
+        case 'bolaDeFogo':
+          this.playTone(210, 88, 0.14, 'triangle', 0.14, 0);
+          this.playTone(340, 145, 0.11, 'sine', 0.08, 0.015);
+          return;
+        case 'estacaDeGelo':
+          this.playTone(260, 420, 0.14, 'triangle', 0.11, 0);
+          this.playTone(520, 390, 0.16, 'sine', 0.07, 0.03);
+          return;
+        case 'laminaDeAgua':
+          this.playTone(340, 920, 0.18, 'sine', 0.11, 0);
+          this.playTone(680, 1360, 0.2, 'triangle', 0.075, 0.04);
+          return;
+        case 'chuvaDePedras':
+          this.playTone(130, 64, 0.26, 'triangle', 0.15, 0);
+          this.playTone(392, 587, 0.24, 'sine', 0.09, 0.04);
           return;
       }
     }
@@ -247,6 +323,103 @@ class SoundEngine {
     } else {
       this.playTone(240, 480, 0.24, 'sine', 0.09, 0);
       this.playTone(360, 720, 0.22, 'triangle', 0.07, 0.05);
+    }
+  }
+
+  public playMartinsStrike(
+    kind: 'soco' | 'cotovelada' | 'joelhada' | 'chute' | 'empowered' | 'counter',
+    empoweredForm?: MartinsStrikeForm,
+  ): void {
+    if (kind === 'empowered') {
+      const pitchBoost = empoweredForm === 'chute' ? 1.2 : empoweredForm === 'cotovelada' ? 1.1 : 1.0;
+      this.playTone(185 * pitchBoost, 48, 0.24, 'triangle', 0.18, 0);
+      this.playTone(520 * pitchBoost, 880, 0.18, 'sine', 0.09, 0.02);
+      return;
+    }
+    if (kind === 'counter') {
+      this.playTone(220, 56, 0.2, 'triangle', 0.16, 0);
+      this.playTone(145, 36, 0.24, 'sawtooth', 0.11, 0.06);
+      return;
+    }
+    if (kind === 'chute') {
+      this.playTone(240, 54, 0.18, 'triangle', 0.16, 0);
+      this.playTone(360, 120, 0.14, 'sine', 0.09, 0.02);
+    } else if (kind === 'cotovelada') {
+      this.playTone(195, 62, 0.14, 'triangle', 0.15, 0);
+      this.playTone(290, 95, 0.12, 'sawtooth', 0.08, 0.015);
+    } else if (kind === 'joelhada') {
+      this.playTone(170, 46, 0.16, 'triangle', 0.16, 0);
+    } else {
+      this.playTone(185, 64, 0.11, 'triangle', 0.14, 0);
+    }
+  }
+
+  public playMartinsGuardBlock(): void {
+    this.playTone(420, 840, 0.13, 'triangle', 0.12, 0);
+    this.playTone(280, 190, 0.15, 'sine', 0.09, 0.02);
+  }
+
+  public playMartinsWorldStep(): void {
+    this.playTone(440, 1180, 0.18, 'sine', 0.11, 0);
+    this.playTone(220, 82, 0.24, 'triangle', 0.12, 0.04);
+  }
+
+  public playMartinsRodaStep(
+    kind: 'soco' | 'cotovelada' | 'joelhada' | 'chute' | 'final',
+    empowered = false,
+  ): void {
+    if (kind === 'final') {
+      this.playTone(115, 32, 0.34, 'triangle', empowered ? 0.19 : 0.16, 0);
+      this.playTone(440, 880, 0.28, 'sine', 0.1, 0.03);
+      return;
+    }
+    this.playMartinsStrike(kind);
+  }
+
+  public playTaigaTransform(): void {
+    this.playTone(110, 52, 0.36, 'triangle', 0.17, 0);
+    this.playTone(220, 880, 0.4, 'sine', 0.13, 0.04);
+    this.playTone(330, 1320, 0.36, 'triangle', 0.1, 0.1);
+  }
+
+  public playTaigaGuardianBlast(): void {
+    this.playTone(320, 92, 0.28, 'triangle', 0.15, 0);
+    this.playTone(660, 1320, 0.24, 'sine', 0.1, 0.03);
+  }
+
+  public playTaigaRoar(): void {
+    this.playTone(152, 48, 0.42, 'sawtooth', 0.16, 0);
+    this.playTone(98, 36, 0.46, 'triangle', 0.17, 0.02);
+    this.playTone(440, 185, 0.32, 'sawtooth', 0.09, 0.04);
+  }
+
+  public playTaigaHunterLeapImpact(hitMarked = false): void {
+    this.playTone(135, 38, 0.24, 'triangle', 0.15, 0);
+    this.playTone(260, 88, 0.18, 'sawtooth', 0.09, 0.02);
+    if (hitMarked) {
+      this.playTone(660, 1320, 0.2, 'sine', 0.1, 0.04);
+    }
+  }
+
+  public playTaigaHuntMarkProc(): void {
+    this.playTone(720, 240, 0.14, 'sawtooth', 0.11, 0);
+    this.playTone(523.25, 1046.5, 0.18, 'sine', 0.09, 0.03);
+  }
+
+  public playTaigaPredatorStep(
+    kind: 'impact' | 'claw' | 'bite',
+    killed = false,
+  ): void {
+    if (kind === 'bite') {
+      this.playTone(180, 42, 0.26, 'sawtooth', 0.16, 0);
+      this.playTone(110, 32, 0.28, 'triangle', 0.16, 0.02);
+    } else if (kind === 'claw') {
+      this.playTone(620, 190, 0.11, 'sawtooth', 0.11, 0);
+    } else {
+      this.playTone(210, 58, 0.18, 'triangle', 0.14, 0);
+    }
+    if (killed) {
+      this.playTone(587.33, 1174.66, 0.22, 'sine', 0.11, 0.05);
     }
   }
 

@@ -76,6 +76,8 @@ import {
   BIEL_SKILL_META,
   BIEL_SKILL_ORDER,
   FRANCIS_PASSIVE_META,
+  MARTINS_PASSIVE_META,
+  TAIGA_PASSIVE_META,
   MAX_EQUIPPED_SKILLS,
   createInitialBielSkillCooldowns,
   getEffectiveHeroSkillMeta,
@@ -126,6 +128,13 @@ import {
   ZoneId,
 } from './game/types';
 import { getZoneLabel } from './game/forestZones';
+import { DEFAULT_TIGER_TAIL_PHYSICS_CONFIG } from './game/tigerTailPhysics';
+import {
+  DEFAULT_SLIME_SOFT_BODY_CONFIG,
+  SLIME_BODY_REGIONS,
+  SlimeBodyRegionId,
+  SlimeSoftBodyGlobalParams,
+} from './game/slimeSoftBody';
 
 interface ToastNotice {
   id: number;
@@ -298,6 +307,32 @@ function getBielRecastInfo(
     }
     return { active: false, label: null };
   }
+  if (character === 'martins') {
+    if (skill === 'bolaDeFogo' && (recast.martinsCapoeiraStep ?? 0) > 0) {
+      return { active: true, label: 'Acelerar Q' };
+    }
+    if (skill === 'estacaDeGelo' && recast.martinsGuardCounterReady) {
+      return { active: true, label: 'Contra-ataque!' };
+    }
+    return { active: false, label: null };
+  }
+  if (character === 'taiga') {
+    if (!recast.taigaTigerForm) {
+      if (skill === 'bolaDeFogo' && recast.taigaQRecastActive) {
+        return {
+          active: true,
+          label:
+            recast.taigaQRecastRemaining !== undefined
+              ? `Reativar ${recast.taigaQRecastRemaining.toFixed(1)}s`
+              : 'Reativar Q',
+        };
+      }
+      if (skill === 'estacaDeGelo' && recast.taigaGuardActive) {
+        return { active: true, label: 'Detonar W' };
+      }
+    }
+    return { active: false, label: null };
+  }
   if (character !== 'biel') return { active: false, label: null };
   if (skill === 'bolaDeFogo' && recast.seedActive) {
     return { active: true, label: 'Reativar Q' };
@@ -317,7 +352,11 @@ function getBielRecastInfo(
   return { active: false, label: null };
 }
 
-function getBielSkillVisual(skill: BielSkillId, character?: CharacterId) {
+function getBielSkillVisual(
+  skill: BielSkillId,
+  character?: CharacterId,
+  taigaTigerForm?: boolean,
+) {
   if (character === 'biel') {
     switch (skill) {
       case 'bolaDeFogo':
@@ -379,6 +418,102 @@ function getBielSkillVisual(skill: BielSkillId, character?: CharacterId) {
           boxClass: 'bg-amber-500/20 border-amber-400/50',
           btnClass: 'bg-amber-500 hover:bg-amber-400 text-slate-950',
           hotkeyClass: 'text-amber-300',
+        };
+    }
+  }
+  if (character === 'martins') {
+    switch (skill) {
+      case 'bolaDeFogo':
+        return {
+          icon: <Zap className="w-4 h-4 text-amber-400 shrink-0" />,
+          boxClass: 'bg-amber-500/15 border-amber-500/40',
+          btnClass: 'bg-amber-500 hover:bg-amber-400 text-slate-950',
+          hotkeyClass: 'text-amber-300',
+        };
+      case 'estacaDeGelo':
+        return {
+          icon: <Shield className="w-4 h-4 text-yellow-300 shrink-0" />,
+          boxClass: 'bg-yellow-500/15 border-yellow-500/40',
+          btnClass: 'bg-yellow-500 hover:bg-yellow-400 text-slate-950',
+          hotkeyClass: 'text-yellow-300',
+        };
+      case 'laminaDeAgua':
+        return {
+          icon: <Sparkles className="w-4 h-4 text-emerald-300 shrink-0" />,
+          boxClass: 'bg-emerald-500/15 border-emerald-500/40',
+          btnClass: 'bg-emerald-500 hover:bg-emerald-400 text-slate-950',
+          hotkeyClass: 'text-emerald-300',
+        };
+      case 'chuvaDePedras':
+        return {
+          icon: <Orbit className="w-4 h-4 text-amber-300 shrink-0" />,
+          boxClass: 'bg-amber-500/20 border-amber-400/50',
+          btnClass: 'bg-amber-500 hover:bg-amber-400 text-slate-950',
+          hotkeyClass: 'text-amber-300',
+        };
+    }
+  }
+  if (character === 'taiga') {
+    if (taigaTigerForm) {
+      switch (skill) {
+        case 'bolaDeFogo':
+          return {
+            icon: <Zap className="w-4 h-4 text-emerald-300 shrink-0" />,
+            boxClass: 'bg-emerald-500/15 border-emerald-500/40',
+            btnClass: 'bg-emerald-500 hover:bg-emerald-400 text-slate-950',
+            hotkeyClass: 'text-emerald-300',
+          };
+        case 'estacaDeGelo':
+          return {
+            icon: <Sun className="w-4 h-4 text-yellow-300 shrink-0" />,
+            boxClass: 'bg-yellow-500/15 border-yellow-500/40',
+            btnClass: 'bg-yellow-500 hover:bg-yellow-400 text-slate-950',
+            hotkeyClass: 'text-yellow-300',
+          };
+        case 'laminaDeAgua':
+          return {
+            icon: <Wind className="w-4 h-4 text-teal-300 shrink-0" />,
+            boxClass: 'bg-teal-500/15 border-teal-500/40',
+            btnClass: 'bg-teal-500 hover:bg-teal-400 text-slate-950',
+            hotkeyClass: 'text-teal-300',
+          };
+        case 'chuvaDePedras':
+          return {
+            icon: <Crosshair className="w-4 h-4 text-rose-400 shrink-0" />,
+            boxClass: 'bg-rose-500/20 border-rose-400/50',
+            btnClass: 'bg-rose-600 hover:bg-rose-500 text-white',
+            hotkeyClass: 'text-rose-300',
+          };
+      }
+    }
+    switch (skill) {
+      case 'bolaDeFogo':
+        return {
+          icon: <Flame className="w-4 h-4 text-orange-400 shrink-0" />,
+          boxClass: 'bg-orange-500/15 border-orange-500/40',
+          btnClass: 'bg-orange-600 hover:bg-orange-500 text-white',
+          hotkeyClass: 'text-orange-300',
+        };
+      case 'estacaDeGelo':
+        return {
+          icon: <Shield className="w-4 h-4 text-amber-300 shrink-0" />,
+          boxClass: 'bg-amber-500/15 border-amber-500/40',
+          btnClass: 'bg-amber-500 hover:bg-amber-400 text-slate-950',
+          hotkeyClass: 'text-amber-300',
+        };
+      case 'laminaDeAgua':
+        return {
+          icon: <Wind className="w-4 h-4 text-orange-300 shrink-0" />,
+          boxClass: 'bg-orange-500/15 border-orange-500/40',
+          btnClass: 'bg-orange-500 hover:bg-orange-400 text-slate-950',
+          hotkeyClass: 'text-orange-300',
+        };
+      case 'chuvaDePedras':
+        return {
+          icon: <Sparkles className="w-4 h-4 text-yellow-300 shrink-0" />,
+          boxClass: 'bg-yellow-500/20 border-yellow-400/50',
+          btnClass: 'bg-yellow-500 hover:bg-yellow-400 text-slate-950',
+          hotkeyClass: 'text-yellow-300',
         };
     }
   }
@@ -505,6 +640,11 @@ export default function App() {
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [devBielAnimOpen, setDevBielAnimOpen] = useState(false);
   const [devFrancisAnimOpen, setDevFrancisAnimOpen] = useState(false);
+  const [devTailPhysicsOpen, setDevTailPhysicsOpen] = useState(true);
+  const [devSlimePhysicsOpen, setDevSlimePhysicsOpen] = useState(false);
+  const [devSlimeRegion, setDevSlimeRegion] = useState<
+    'global' | SlimeBodyRegionId
+  >('global');
   const [drawerTab, setDrawerTab] = useState<'melhorias' | 'habilidades' | null>(
     null,
   );
@@ -1363,6 +1503,107 @@ export default function App() {
                   )}
                 </div>
               )}
+
+              {hud.character === 'martins' && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-mono-num ${
+                      (hud.martinsCadenceStacks ?? 0) >= 5
+                        ? 'bg-amber-500/25 border-amber-400 text-amber-200 font-bold'
+                        : 'bg-stone-900/90 border-stone-700 text-amber-200/90'
+                    }`}
+                  >
+                    <Zap className="w-2.5 h-2.5 text-amber-400 shrink-0" />
+                    <span>
+                      Cadência {hud.martinsCadenceStacks ?? 0}/5
+                      {(hud.martinsCadenceStacks ?? 0) >= 5
+                        ? ` · Golpe (${hud.martinsLastStrikeForm ?? 'soco'})!`
+                        : ''}
+                    </span>
+                  </span>
+
+                  {(hud.martinsGuardTimer ?? 0) > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-yellow-950/85 border border-yellow-500/50 px-1.5 py-0.5 text-[10px] font-mono-num text-yellow-200">
+                      <Shield className="w-2.5 h-2.5 text-yellow-300 shrink-0" />
+                      <span>
+                        Guarda Frontal · {(hud.martinsGuardTimer ?? 0).toFixed(1)}s
+                      </span>
+                    </span>
+                  )}
+
+                  {(hud.martinsGuardCounterTimer ?? 0) > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-orange-950/90 border border-orange-400/70 px-1.5 py-0.5 text-[10px] font-mono-num font-semibold text-orange-200">
+                      <Flame className="w-2.5 h-2.5 text-orange-400 shrink-0" />
+                      <span>
+                        Contra-ataque! {(hud.martinsGuardCounterTimer ?? 0).toFixed(1)}s
+                      </span>
+                    </span>
+                  )}
+
+                  {(hud.martinsStepReachBuffTimer ?? 0) > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-emerald-950/85 border border-emerald-500/50 px-1.5 py-0.5 text-[10px] font-mono-num text-emerald-200">
+                      <Sparkles className="w-2.5 h-2.5 text-emerald-300 shrink-0" />
+                      <span>
+                        Alcance + · {(hud.martinsStepReachBuffTimer ?? 0).toFixed(1)}s
+                      </span>
+                    </span>
+                  )}
+
+                  {(hud.martinsUltTimer ?? 0) > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-amber-950/90 border border-amber-400/75 px-1.5 py-0.5 text-[10px] font-mono-num font-semibold text-amber-200">
+                      <Orbit className="w-2.5 h-2.5 text-amber-300 shrink-0" />
+                      <span>
+                        Roda de Combate{hud.martinsUltEmpowered ? ' ★' : ''} ·{' '}
+                        {(hud.martinsUltTimer ?? 0).toFixed(1)}s
+                      </span>
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {hud.character === 'taiga' && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-mono-num ${
+                      hud.taigaTigerForm
+                        ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200 font-bold'
+                        : 'bg-orange-950/85 border-orange-500/50 text-orange-200'
+                    }`}
+                  >
+                    <Flame className="w-2.5 h-2.5 text-orange-400 shrink-0" />
+                    <span>
+                      {hud.taigaTigerForm
+                        ? 'Tigresa Divina · Predadora'
+                        : `Essência ${hud.taigaEssence ?? 0}%`}
+                    </span>
+                  </span>
+
+                  {!hud.taigaTigerForm &&
+                    (hud.taigaGuardTimer ?? 0) > 0 &&
+                    (hud.taigaGuardShield ?? 0) > 0 && (
+                      <span className="inline-flex items-center gap-1 rounded-md bg-amber-950/85 border border-amber-400/60 px-1.5 py-0.5 text-[10px] font-mono-num text-amber-200">
+                        <Shield className="w-2.5 h-2.5 text-amber-300 shrink-0" />
+                        <span>
+                          Bênção {hud.taigaGuardShield}
+                          {hud.taigaGuardStoredEnergy
+                            ? ` (+${hud.taigaGuardStoredEnergy})`
+                            : ''}{' '}
+                          · {(hud.taigaGuardTimer ?? 0).toFixed(1)}s
+                        </span>
+                      </span>
+                    )}
+
+                  {(hud.taigaPredatorHasteTimer ?? 0) > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-rose-950/90 border border-rose-400/70 px-1.5 py-0.5 text-[10px] font-mono-num font-semibold text-rose-200">
+                      <Zap className="w-2.5 h-2.5 text-rose-300 shrink-0" />
+                      <span>
+                        Frenesi Predador ·{' '}
+                        {(hud.taigaPredatorHasteTimer ?? 0).toFixed(1)}s
+                      </span>
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Barra do Chefe da Zona no Centro Superior (PC) */}
@@ -1598,6 +1839,286 @@ export default function App() {
                   })}
                 </div>
               </div>
+
+              {(hud.devCharacterForms?.length ?? 0) > 1 && (() => {
+                const forms = hud.devCharacterForms!;
+                const currentForm =
+                  forms.find((f) => f.id === hud.devCurrentFormId) ?? forms[0];
+                return (
+                  <div className="mt-2.5 pt-2 border-t border-slate-800">
+                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                      <span className="flex items-center gap-1.5 text-[11px] font-bold tracking-wide uppercase text-emerald-300">
+                        <Repeat className="w-3.5 h-3.5 shrink-0" />
+                        FORMA DO PERSONAGEM
+                      </span>
+                      <span className="text-[10px] font-semibold text-emerald-200 truncate max-w-[110px]">
+                        {currentForm.label}
+                      </span>
+                    </div>
+                    <div className="space-y-1">
+                      {forms.map((form) => {
+                        const active = form.id === currentForm.id;
+                        return (
+                          <button
+                            key={form.id}
+                            type="button"
+                            onClick={() =>
+                              controllerRef.current?.switchDevCharacterForm(form.id)
+                            }
+                            className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                                : 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-200'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="text-[11px] font-semibold truncate">
+                                {form.label}
+                              </div>
+                              <div className="text-[9px] text-slate-400 truncate">
+                                {form.subtitle}
+                              </div>
+                            </div>
+                            {active ? (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/25 text-[9px] font-bold text-emerald-200 shrink-0">
+                                <CheckCircle2 className="w-3 h-3" />
+                                Ativa
+                              </span>
+                            ) : (
+                              <span className="text-[9px] font-semibold text-slate-400 shrink-0">
+                                Trocar
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {hud.character === 'taiga' && hud.taigaTigerForm && (() => {
+                const tailCfg =
+                  hud.devTigerTailPhysics ?? DEFAULT_TIGER_TAIL_PHYSICS_CONFIG;
+                const sliderRows: Array<{
+                  key: keyof typeof DEFAULT_TIGER_TAIL_PHYSICS_CONFIG;
+                  label: string;
+                  min: number;
+                  max: number;
+                  step: number;
+                  decimals: number;
+                }> = [
+                  { key: 'intensity', label: 'Intensidade', min: 0, max: 2, step: 0.05, decimals: 2 },
+                  { key: 'stiffness', label: 'Rigidez', min: 10, max: 90, step: 1, decimals: 0 },
+                  { key: 'elasticity', label: 'Elasticidade', min: 0.1, max: 1.5, step: 0.05, decimals: 2 },
+                  { key: 'damping', label: 'Amortecimento', min: 1.5, max: 14, step: 0.2, decimals: 1 },
+                  { key: 'gravity', label: 'Gravidade', min: -0.5, max: 2.5, step: 0.05, decimals: 2 },
+                ];
+                return (
+                  <div className="mt-2.5 pt-2 border-t border-slate-800">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setDevTailPhysicsOpen((v) => !v)}
+                        className="flex items-center gap-1.5 text-xs font-semibold text-amber-300 hover:text-amber-200 cursor-pointer"
+                      >
+                        <Wind className="w-3.5 h-3.5 shrink-0" />
+                        <span>Física da Cauda</span>
+                        {devTailPhysicsOpen ? (
+                          <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          controllerRef.current?.resetTigerTailPhysicsConfig()
+                        }
+                        title="Restaurar parâmetros padrão"
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[9px] font-semibold text-slate-300 cursor-pointer"
+                      >
+                        <RotateCcw className="w-2.5 h-2.5" />
+                        Padrão
+                      </button>
+                    </div>
+                    {devTailPhysicsOpen && (
+                      <div className="mt-2 space-y-1.5">
+                        {sliderRows.map((row) => {
+                          const val = tailCfg[row.key];
+                          return (
+                            <label key={row.key} className="block">
+                              <div className="flex items-center justify-between text-[10px] text-slate-300 mb-0.5">
+                                <span>{row.label}</span>
+                                <span className="font-mono text-amber-300">
+                                  {val.toFixed(row.decimals)}
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                min={row.min}
+                                max={row.max}
+                                step={row.step}
+                                value={val}
+                                onChange={(e) =>
+                                  controllerRef.current?.setTigerTailPhysicsConfig({
+                                    [row.key]: Number(e.target.value),
+                                  })
+                                }
+                                className="w-full h-1.5 accent-amber-400 cursor-pointer"
+                              />
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {(() => {
+                const slimeCfg =
+                  hud.devSlimeSoftBodyConfig ?? DEFAULT_SLIME_SOFT_BODY_CONFIG;
+                const isGlobal = devSlimeRegion === 'global';
+                const currentSet = isGlobal
+                  ? slimeCfg.global
+                  : slimeCfg.regions[devSlimeRegion];
+                const slimeSliders: Array<{
+                  key: keyof SlimeSoftBodyGlobalParams;
+                  label: string;
+                  min: number;
+                  max: number;
+                  step: number;
+                  decimals: number;
+                }> = isGlobal
+                  ? [
+                      { key: 'elasticity', label: 'Elasticidade', min: 0.1, max: 2.2, step: 0.05, decimals: 2 },
+                      { key: 'viscosity', label: 'Viscosidade', min: 0.1, max: 2.5, step: 0.05, decimals: 2 },
+                      { key: 'stiffness', label: 'Rigidez da massa', min: 10, max: 120, step: 1, decimals: 0 },
+                      { key: 'gravity', label: 'Intensidade da gravidade', min: 0, max: 2.5, step: 0.05, decimals: 2 },
+                      { key: 'surfaceTension', label: 'Tensão superficial', min: 0.1, max: 2.2, step: 0.05, decimals: 2 },
+                      { key: 'recoverySpeed', label: 'Velocidade de recuperação', min: 0.2, max: 2.5, step: 0.05, decimals: 2 },
+                      { key: 'oscillationIntensity', label: 'Intensidade das oscilações', min: 0, max: 2.2, step: 0.05, decimals: 2 },
+                      { key: 'damping', label: 'Amortecimento', min: 1.5, max: 16, step: 0.2, decimals: 1 },
+                      { key: 'accelSensitivity', label: 'Sensibilidade à aceleração', min: 0, max: 2.5, step: 0.05, decimals: 2 },
+                      { key: 'impactIntensity', label: 'Deformação de impacto', min: 0, max: 2.5, step: 0.05, decimals: 2 },
+                    ]
+                  : [
+                      { key: 'elasticity', label: 'Elasticidade (mult.)', min: 0.2, max: 2.2, step: 0.05, decimals: 2 },
+                      { key: 'viscosity', label: 'Viscosidade (mult.)', min: 0.2, max: 2.2, step: 0.05, decimals: 2 },
+                      { key: 'stiffness', label: 'Rigidez da massa (mult.)', min: 0.2, max: 2.2, step: 0.05, decimals: 2 },
+                      { key: 'gravity', label: 'Gravidade (mult.)', min: 0, max: 2.2, step: 0.05, decimals: 2 },
+                      { key: 'surfaceTension', label: 'Tensão superficial (mult.)', min: 0.2, max: 2.2, step: 0.05, decimals: 2 },
+                      { key: 'recoverySpeed', label: 'Recuperação (mult.)', min: 0.2, max: 2.2, step: 0.05, decimals: 2 },
+                      { key: 'oscillationIntensity', label: 'Oscilações (mult.)', min: 0, max: 2.2, step: 0.05, decimals: 2 },
+                      { key: 'damping', label: 'Amortecimento (mult.)', min: 0.2, max: 2.2, step: 0.05, decimals: 2 },
+                      { key: 'accelSensitivity', label: 'Sens. aceleração (mult.)', min: 0, max: 2.2, step: 0.05, decimals: 2 },
+                      { key: 'impactIntensity', label: 'Deformação impacto (mult.)', min: 0, max: 2.2, step: 0.05, decimals: 2 },
+                    ];
+
+                return (
+                  <div className="mt-2.5 pt-2 border-t border-slate-800">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setDevSlimePhysicsOpen((v) => !v)}
+                        className="flex items-center gap-1.5 text-xs font-semibold text-emerald-300 hover:text-emerald-200 cursor-pointer"
+                      >
+                        <Droplet className="w-3.5 h-3.5 shrink-0" />
+                        <span>Física Gelatinosa — Slime</span>
+                        {devSlimePhysicsOpen ? (
+                          <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          controllerRef.current?.resetSlimeSoftBodyConfig()
+                        }
+                        title="Restaurar física padrão do Slime"
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[9px] font-semibold text-slate-300 cursor-pointer"
+                      >
+                        <RotateCcw className="w-2.5 h-2.5" />
+                        Padrão
+                      </button>
+                    </div>
+                    {devSlimePhysicsOpen && (
+                      <div className="mt-2 space-y-2">
+                        <div className="grid grid-cols-2 gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setDevSlimeRegion('global')}
+                            className={`col-span-2 min-h-[26px] px-2 rounded-lg border text-[10px] font-semibold transition-colors cursor-pointer ${
+                              isGlobal
+                                ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                                : 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-300'
+                            }`}
+                          >
+                            Global (Massa Completa)
+                          </button>
+                          {SLIME_BODY_REGIONS.map((reg) => {
+                            const active = devSlimeRegion === reg.id;
+                            return (
+                              <button
+                                key={reg.id}
+                                type="button"
+                                onClick={() => setDevSlimeRegion(reg.id)}
+                                className={`min-h-[26px] px-1.5 rounded-lg border text-[10px] font-semibold truncate transition-colors cursor-pointer ${
+                                  active
+                                    ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                                    : 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-300'
+                                }`}
+                              >
+                                {reg.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <div className="space-y-1.5">
+                          {slimeSliders.map((row) => {
+                            const val = currentSet[row.key];
+                            return (
+                              <label key={`${devSlimeRegion}-${row.key}`} className="block">
+                                <div className="flex items-center justify-between text-[10px] text-slate-300 mb-0.5">
+                                  <span>{row.label}</span>
+                                  <span className="font-mono text-emerald-300">
+                                    {val.toFixed(row.decimals)}
+                                  </span>
+                                </div>
+                                <input
+                                  type="range"
+                                  min={row.min}
+                                  max={row.max}
+                                  step={row.step}
+                                  value={val}
+                                  onChange={(e) => {
+                                    const numVal = Number(e.target.value);
+                                    if (isGlobal) {
+                                      controllerRef.current?.setSlimeSoftBodyConfig({
+                                        global: { [row.key]: numVal },
+                                      });
+                                    } else {
+                                      controllerRef.current?.setSlimeSoftBodyConfig({
+                                        regions: {
+                                          [devSlimeRegion]: { [row.key]: numVal },
+                                        },
+                                      });
+                                    }
+                                  }}
+                                  className="w-full h-1.5 accent-emerald-400 cursor-pointer"
+                                />
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div className="mt-2.5 pt-2 border-t border-slate-800">
                 <div className="flex items-center justify-between gap-1.5">
@@ -3097,14 +3618,53 @@ export default function App() {
                       </div>
                     )}
 
+                    {hud.character === 'martins' && (
+                      <div className="mb-2.5 rounded-lg bg-slate-950/90 border border-amber-500/45 p-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-300">
+                            <Zap className="w-3.5 h-3.5 shrink-0" />
+                            Passiva · {MARTINS_PASSIVE_META.name}
+                          </span>
+                          <span className="text-[10px] font-semibold text-emerald-300 bg-emerald-500/15 border border-emerald-500/35 px-2 py-0.5 rounded">
+                            Sempre Ativa (não equipável)
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[11px] leading-snug text-slate-300">
+                          {MARTINS_PASSIVE_META.summary}
+                        </p>
+                      </div>
+                    )}
+
+                    {hud.character === 'taiga' && (
+                      <div className="mb-2.5 rounded-lg bg-slate-950/90 border border-orange-500/45 p-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-orange-300">
+                            <Flame className="w-3.5 h-3.5 shrink-0" />
+                            Passiva · {TAIGA_PASSIVE_META.name}
+                          </span>
+                          <span className="text-[10px] font-semibold text-emerald-300 bg-emerald-500/15 border border-emerald-500/35 px-2 py-0.5 rounded">
+                            Sempre Ativa (não equipável)
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[11px] leading-snug text-slate-300">
+                          {TAIGA_PASSIVE_META.summary}
+                        </p>
+                      </div>
+                    )}
+
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
                       {BIEL_SKILL_ORDER.map((skillId) => {
                         const meta = getEffectiveHeroSkillMeta(
                           hud.character,
                           skillId,
                           Boolean(hud.francisColossus?.active),
+                          Boolean(hud.taigaTigerForm),
                         );
-                        const vis = getBielSkillVisual(skillId, hud.character);
+                        const vis = getBielSkillVisual(
+                          skillId,
+                          hud.character,
+                          Boolean(hud.taigaTigerForm),
+                        );
                         const isUnlocked = unlockedSkills.includes(skillId);
                         const slotIdx = equippedSkills.indexOf(skillId);
                         const isEquipped = slotIdx >= 0;
@@ -3579,6 +4139,76 @@ export default function App() {
                     </div>
                   )}
 
+                  {hud.character === 'martins' && (
+                    <div className="rounded-xl bg-slate-900/90 border border-amber-500/45 p-3.5 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-sm font-bold text-white">
+                          <Zap className="w-4 h-4 text-amber-400 shrink-0" />
+                          <span>{MARTINS_PASSIVE_META.name}</span>
+                        </div>
+                        <span className="text-[11px] font-semibold text-emerald-300 bg-emerald-500/15 border border-emerald-500/35 px-2 py-0.5 rounded">
+                          {MARTINS_PASSIVE_META.badge}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-300 leading-relaxed">
+                        {MARTINS_PASSIVE_META.summary}
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
+                        {MARTINS_PASSIVE_META.effects.map((eff) => (
+                          <div
+                            key={eff.key}
+                            className="rounded-lg bg-slate-950/85 border border-slate-800 px-2.5 py-1.5"
+                          >
+                            <div
+                              className="font-bold"
+                              style={{ color: eff.accentColor }}
+                            >
+                              {eff.title}
+                            </div>
+                            <p className="mt-0.5 text-[10px] text-slate-300 leading-snug">
+                              {eff.description}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {hud.character === 'taiga' && (
+                    <div className="rounded-xl bg-slate-900/90 border border-orange-500/45 p-3.5 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-sm font-bold text-white">
+                          <Flame className="w-4 h-4 text-orange-400 shrink-0" />
+                          <span>{TAIGA_PASSIVE_META.name}</span>
+                        </div>
+                        <span className="text-[11px] font-semibold text-emerald-300 bg-emerald-500/15 border border-emerald-500/35 px-2 py-0.5 rounded">
+                          {TAIGA_PASSIVE_META.badge}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-300 leading-relaxed">
+                        {TAIGA_PASSIVE_META.summary}
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
+                        {TAIGA_PASSIVE_META.effects.map((eff) => (
+                          <div
+                            key={eff.key}
+                            className="rounded-lg bg-slate-950/85 border border-slate-800 px-2.5 py-1.5"
+                          >
+                            <div
+                              className="font-bold"
+                              style={{ color: eff.accentColor }}
+                            >
+                              {eff.title}
+                            </div>
+                            <p className="mt-0.5 text-[10px] text-slate-300 leading-snug">
+                              {eff.description}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   <div className="space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                       <span className="font-bold text-white">
@@ -3621,6 +4251,7 @@ export default function App() {
                           hud.character,
                           skillId,
                           Boolean(hud.francisColossus?.active),
+                          Boolean(hud.taigaTigerForm),
                         );
                         const cd = hud.bielSkillCooldowns?.[skillId] ?? 0;
                         const maxCd =
@@ -3632,7 +4263,11 @@ export default function App() {
                           hud.bielSkillRecast,
                         );
                         const ready = cd <= 0 || recast.active;
-                        const vis = getBielSkillVisual(skillId, hud.character);
+                        const vis = getBielSkillVisual(
+                          skillId,
+                          hud.character,
+                          Boolean(hud.taigaTigerForm),
+                        );
                         return (
                           <div
                             key={skillId}
@@ -3711,8 +4346,13 @@ export default function App() {
                               hud.character,
                               skillId,
                               Boolean(hud.francisColossus?.active),
+                              Boolean(hud.taigaTigerForm),
                             );
-                            const vis = getBielSkillVisual(skillId, hud.character);
+                            const vis = getBielSkillVisual(
+                              skillId,
+                              hud.character,
+                              Boolean(hud.taigaTigerForm),
+                            );
                             const isUnlocked =
                               unlockedSkills.includes(skillId);
                             const canEquip =
@@ -3803,6 +4443,7 @@ export default function App() {
               }
               bielSkillRecast={hud.bielSkillRecast}
               francisColossusActive={Boolean(hud.francisColossus?.active)}
+              taigaTigerForm={Boolean(hud.taigaTigerForm)}
               equippedBielSkills={equippedSkills}
               onUseBielSkill={(skill) => handleUseBielSkill(skill, true)}
               dashCooldown={hud.dashCooldown ?? 0}
@@ -3866,6 +4507,7 @@ export default function App() {
                     hud.character,
                     skillId,
                     Boolean(hud.francisColossus?.active),
+                    Boolean(hud.taigaTigerForm),
                   );
                   const cd = hud.bielSkillCooldowns?.[skillId] ?? 0;
                   const recast = getBielRecastInfo(
@@ -3874,7 +4516,11 @@ export default function App() {
                     hud.bielSkillRecast,
                   );
                   const ready = cd <= 0 || recast.active;
-                  const vis = getBielSkillVisual(skillId, hud.character);
+                  const vis = getBielSkillVisual(
+                    skillId,
+                    hud.character,
+                    Boolean(hud.taigaTigerForm),
+                  );
                   return (
                     <button
                       key={skillId}
