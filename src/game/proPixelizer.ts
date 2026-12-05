@@ -1,4 +1,12 @@
 import * as THREE from 'three';
+import { SLIME_SOFT_BODY_GLSL_COMMON } from './slimeSoftBody';
+
+interface SlimeSoftBodyUniformRefs {
+  uSlimeNodes: { value: THREE.Vector4[] };
+  uSlimeBody: { value: THREE.Vector4 };
+  uSlimeWave: { value: THREE.Vector4 };
+  uSlimeFlow: { value: THREE.Vector4 };
+}
 
 export type ProPixelizerPalette = 'fantasia32' | 'retro16' | 'portatil';
 
@@ -76,6 +84,20 @@ const OBJECT_ID_VERT = /* glsl */ `
     #include <skinbase_vertex>
     vec3 transformed = vec3(position);
     #include <skinning_vertex>
+    vec4 mvPosition = vec4(transformed, 1.0);
+    #ifdef USE_INSTANCING
+      mvPosition = instanceMatrix * mvPosition;
+    #endif
+    gl_Position = projectionMatrix * modelViewMatrix * mvPosition;
+  }
+`;
+
+const OBJECT_ID_SLIME_VERT = /* glsl */ `
+  #include <common>
+  ${SLIME_SOFT_BODY_GLSL_COMMON}
+  void main() {
+    vec3 safeAttrNrm = length(normal) > 1e-5 ? normalize(normal) : vec3(0.0, 1.0, 0.0);
+    vec3 transformed = deformSlimeSoftBodyVertex(position, safeAttrNrm);
     vec4 mvPosition = vec4(transformed, 1.0);
     #ifdef USE_INSTANCING
       mvPosition = instanceMatrix * mvPosition;
@@ -311,7 +333,9 @@ export class ProPixelizerEffect {
   private postMaterial: THREE.ShaderMaterial | null = null;
   private postQuad: THREE.Mesh | null = null;
 
-  private idMaterialCache = new Map<number, THREE.ShaderMaterial>();
+  private idMaterialCache = new Map<string, THREE.ShaderMaterial>();
+  private slimeIdMaterialCache = new WeakMap<THREE.Mesh, THREE.ShaderMaterial>();
+  private slimeIdMaterials: THREE.ShaderMaterial[] = [];
   private savedMaterials: Array<{ mesh: THREE.Mesh; material: THREE.Material | THREE.Material[] }> = [];
   private hiddenObjects: THREE.Object3D[] = [];
   private _savedCamPos = new THREE.Vector3();
@@ -413,9 +437,13 @@ export class ProPixelizerEffect {
     }
   }
 
-  private getIdMaterial(objectId: number, priority: number): THREE.ShaderMaterial {
+  private getIdMaterial(
+    objectId: number,
+    priority: number,
+    side: THREE.Side = THREE.FrontSide,
+  ): THREE.ShaderMaterial {
     const prioByte = Math.round(Math.max(0, Math.min(1, priority)) * 255);
-    const cacheKey = (objectId << 8) | prioByte;
+    const cacheKey = `${objectId}_${prioByte}_${side}`;
     let mat = this.idMaterialCache.get(cacheKey);
     if (!mat) {
       const r = (objectId & 0xff) / 255;
@@ -427,6 +455,7 @@ export class ProPixelizerEffect {
         },
         vertexShader: OBJECT_ID_VERT,
         fragmentShader: OBJECT_ID_FRAG,
+        side,
         toneMapped: false,
       });
       this.idMaterialCache.set(cacheKey, mat);
@@ -434,9 +463,53 @@ export class ProPixelizerEffect {
     return mat;
   }
 
+  private getSlimeIdMaterial(
+    mesh: THREE.Mesh,
+    uniformsBundle: SlimeSoftBodyUniformRefs,
+    objectId: number,
+    priority: number,
+    side: THREE.Side,
+  ): THREE.ShaderMaterial {
+    const prioByte = Math.round(Math.max(0, Math.min(1, priority)) * 255);
+    const r = (objectId & 0xff) / 255;
+    const g = ((objectId >> 8) & 0xff) / 255;
+    const b = prioByte / 255;
+
+    let mat = this.slimeIdMaterialCache.get(mesh);
+    if (!mat) {
+      mat = new THREE.ShaderMaterial({
+        uniforms: {
+          uEncodedId: { value: new THREE.Vector3(r, g, b) },
+          uSlimeNodes: uniformsBundle.uSlimeNodes,
+          uSlimeBody: uniformsBundle.uSlimeBody,
+          uSlimeWave: uniformsBundle.uSlimeWave,
+          uSlimeFlow: uniformsBundle.uSlimeFlow,
+        },
+        vertexShader: OBJECT_ID_SLIME_VERT,
+        fragmentShader: OBJECT_ID_FRAG,
+        side,
+        toneMapped: false,
+      });
+      this.slimeIdMaterialCache.set(mesh, mat);
+      this.slimeIdMaterials.push(mat);
+    } else {
+      (mat.uniforms.uEncodedId.value as THREE.Vector3).set(r, g, b);
+      mat.uniforms.uSlimeNodes = uniformsBundle.uSlimeNodes;
+      mat.uniforms.uSlimeBody = uniformsBundle.uSlimeBody;
+      mat.uniforms.uSlimeWave = uniformsBundle.uSlimeWave;
+      mat.uniforms.uSlimeFlow = uniformsBundle.uSlimeFlow;
+      if (mat.side !== side) {
+        mat.side = side;
+        mat.needsUpdate = true;
+      }
+    }
+    return mat;
+  }
+
   private isTransparentOverlay(mat: THREE.Material | THREE.Material[]): boolean {
     const first = Array.isArray(mat) ? mat[0] : mat;
     if (!first) return false;
+    if (first.transparent && first.opacity <= 0.02) return true;
     return Boolean(first.transparent && !first.alphaTest && !first.depthWrite);
   }
 
@@ -499,8 +572,17 @@ export class ProPixelizerEffect {
       }
       const effId = currentId > 0 ? currentId : nextIdRef.val++;
       const effPrio = currentPrio > 0 ? currentPrio : 0.65;
+      const firstMat = Array.isArray(mesh.material)
+        ? mesh.material[0]
+        : mesh.material;
+      const side = firstMat?.side ?? THREE.FrontSide;
+      const slimeUniforms = mesh.userData.slimeSoftBodyUniforms as
+        | SlimeSoftBodyUniformRefs
+        | undefined;
       this.savedMaterials.push({ mesh, material: mesh.material });
-      mesh.material = this.getIdMaterial(effId, effPrio);
+      mesh.material = slimeUniforms
+        ? this.getSlimeIdMaterial(mesh, slimeUniforms, effId, effPrio, side)
+        : this.getIdMaterial(effId, effPrio, side);
     }
 
     for (let i = 0; i < node.children.length; i++) {
@@ -626,6 +708,10 @@ export class ProPixelizerEffect {
       mat.dispose();
     }
     this.idMaterialCache.clear();
+    for (const mat of this.slimeIdMaterials) {
+      mat.dispose();
+    }
+    this.slimeIdMaterials.length = 0;
     this.colorTarget = null;
     this.metadataTarget = null;
     this.postScene = null;

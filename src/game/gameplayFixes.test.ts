@@ -20,8 +20,11 @@ import {
   DEFAULT_SLIME_SOFT_BODY_CONFIG,
   SLIME_NODE_COUNT,
   SLIME_NODE_SPECS,
+  SLIME_SOFT_BODY_GLSL_COMMON,
   createDefaultSlimeSoftBodyConfig,
   createSlimeSoftBodyState,
+  evaluateSlimeAttackCycle,
+  evaluateSlimeMoveCycle,
   resetSlimeSoftBodyState,
   sanitizeSlimeSoftBodyConfig,
   stepSlimeSoftBodyPhysics,
@@ -1736,15 +1739,18 @@ test('Slime Física Gelatinosa: sanitização, coesão entre nós, Idle orgânic
     );
   }
   assert.ok(jumpFrame.squashY > 1.03 && jumpFrame.squashXZ < 0.99, 'Subida no salto deve esticar verticalmente e afinar lateralmente');
+  assert.ok(jumpFrame.baseSpread < -0.15, 'Subida no salto deve encolher a parte de baixo');
 
-  // Descida rápida até impacto no solo
+  // Descida rápida até impacto no solo: parte de baixo começa a expandir ao cair
+  let fallFrame = jumpFrame;
   for (let i = 9; i <= 14; i++) {
-    stepSlimeSoftBodyPhysics(
+    fallFrame = stepSlimeSoftBodyPhysics(
       state,
       { dt: 0.016, elapsed: i * 0.016, worldX: 0, worldZ: 0, yaw: 0, verticalY: Math.max(0.05, 0.64 - (i - 8) * 0.11), isAirborne: true },
       cfg,
     );
   }
+  assert.ok(fallFrame.baseSpread > jumpFrame.baseSpread, 'Ao cair, a parte de baixo deve começar a expandir em relação à subida');
   let landFrame = stepSlimeSoftBodyPhysics(
     state,
     { dt: 0.016, elapsed: 0.25, worldX: 0, worldZ: 0, yaw: 0, verticalY: 0, isAirborne: false, externalImpact: 1.2 },
@@ -1757,8 +1763,11 @@ test('Slime Física Gelatinosa: sanitização, coesão entre nós, Idle orgânic
       cfg,
     );
   }
-  assert.ok(landFrame.squashY < 0.92 && landFrame.squashXZ > 1.03, 'Impacto ao atingir o chão deve comprimir e alargar a massa');
-  assert.ok(landFrame.baseSpread > 0.04, 'Impacto deve espalhar a base viscosa');
+  assert.ok(landFrame.squashY < 0.92 && landFrame.squashXZ > 1.02, 'Impacto ao atingir o chão deve comprimir e alargar a massa');
+  assert.ok(
+    landFrame.baseSpread > 0.03 && landFrame.baseSpread <= 0.18 && landFrame.squashXZ <= 1.1,
+    'Expansão ao cair/pousar deve ser natural e sem splash exagerado',
+  );
 
   // 6) Derretimento na morte
   let meltFrame = landFrame;
@@ -1769,12 +1778,110 @@ test('Slime Física Gelatinosa: sanitização, coesão entre nós, Idle orgânic
       cfg,
     );
   }
-  assert.ok(meltFrame.squashY < 0.35 && meltFrame.baseSpread > 0.35, 'Derretimento na morte deve achatar e espalhar o slime como poça');
+  assert.ok(
+    meltFrame.squashY < 0.35 && meltFrame.baseSpread > 0.1 && meltFrame.baseSpread <= 0.2,
+    'Derretimento na morte deve achatar e espalhar o slime como poça proporcional',
+  );
+
+  // 7) GLSL compartilhado para cor e contorno (ProPixelizer) orienta normais para fora em malhas double-sided
+  assert.ok(
+    SLIME_SOFT_BODY_GLSL_COMMON.includes('vec3 deformSlimeSoftBodyVertex(vec3 p, vec3 nrm)'),
+    'GLSL compartilhado deve exportar deformSlimeSoftBodyVertex',
+  );
+  assert.ok(
+    SLIME_SOFT_BODY_GLSL_COMMON.includes('naturalBaseTuck'),
+    'GLSL deve compensar a base naturalmente larga do modelo 3D',
+  );
+  assert.ok(
+    SLIME_SOFT_BODY_GLSL_COMMON.includes('vec3 safeNrm = dot(nrm, outDir) < 0.0 ? -nrm : nrm;'),
+    'Deformação deve forçar normal para fora evitando rasgos em triângulos double-sided',
+  );
+  assert.ok(
+    SLIME_SOFT_BODY_GLSL_COMMON.includes('pow(max(h, 0.0001), 1.15)'),
+    'Expoente da curvatura de cisalhamento deve evitar pow(0.0, ...)',
+  );
+
+  // 8) Ciclos aprimorados de movimento (antecipação -> salto com inclinação -> pouso) e ataque (preparo -> bote -> impacto -> retorno)
+  const moveCoil = evaluateSlimeMoveCycle(0.12, 1.0);
+  const moveAir = evaluateSlimeMoveCycle(0.5, 1.0);
+  const moveLand = evaluateSlimeMoveCycle(0.86, 1.0);
+  assert.ok(
+    moveCoil.prepCompression > 0.3 && moveCoil.hopY === 0 && moveCoil.pitchX < 0,
+    'Movimento deve iniciar com compressão preparatória e leve recuo antes de saltar',
+  );
+  assert.ok(
+    moveAir.isAirborne && moveAir.hopY > 0.25 && moveAir.pitchX > 0.05 && moveAir.strideZOffset > 0.05,
+    'Fase aérea do movimento deve elevar, inclinar para frente e projetar avanço',
+  );
+  assert.ok(
+    !moveLand.isAirborne && moveLand.shouldTriggerLandingImpact,
+    'Fase final do movimento deve sinalizar aterrissagem viscosa',
+  );
+
+  const atkWindup = evaluateSlimeAttackCycle(0.16);
+  const atkLunge = evaluateSlimeAttackCycle(0.43);
+  const atkImpact = evaluateSlimeAttackCycle(0.65);
+  const atkRecover = evaluateSlimeAttackCycle(0.88);
+  assert.equal(atkWindup.phase, 'windup');
+  assert.ok(atkWindup.lungeZ < -0.1 && atkWindup.prepCompression > 0.5 && atkWindup.pitchX < -0.1);
+  assert.equal(atkLunge.phase, 'lunge');
+  assert.ok(atkLunge.isAirborne && atkLunge.lungeZ > 0.2 && atkLunge.pitchX > 0.05);
+  assert.equal(atkImpact.phase, 'impact');
+  assert.ok(atkImpact.shouldTriggerImpact && !atkImpact.isAirborne);
+  assert.equal(atkRecover.phase, 'recover');
+  assert.ok(atkRecover.lungeZ >= 0 && atkRecover.lungeZ < atkImpact.lungeZ);
+
+  // Integração no soft-body: preparo comprime verticalmente e bote projeta cisalhamento frontal
+  resetSlimeSoftBodyState(state);
+  stepSlimeSoftBodyPhysics(
+    state,
+    { dt: 0.016, elapsed: 0, worldX: 0, worldZ: 0, yaw: 0, verticalY: 0 },
+    cfg,
+  );
+  let windupSoft = landFrame;
+  for (let i = 1; i <= 8; i++) {
+    const pose = evaluateSlimeAttackCycle((i / 8) * 0.26);
+    windupSoft = stepSlimeSoftBodyPhysics(
+      state,
+      {
+        dt: 0.016,
+        elapsed: i * 0.016,
+        worldX: 0,
+        worldZ: pose.lungeZ,
+        yaw: 0,
+        verticalY: pose.hopY,
+        isAirborne: pose.isAirborne,
+        prepCompression: pose.prepCompression,
+        attackPhase: pose.phase,
+        attackProgress: pose.phaseProgress,
+      },
+      cfg,
+    );
+  }
+  assert.ok(windupSoft.squashY < 0.92, 'Preparação do bote deve comprimir o corpo do slime');
+
+  let lungeSoft = windupSoft;
+  for (let i = 9; i <= 18; i++) {
+    const pose = evaluateSlimeAttackCycle(0.28 + ((i - 8) / 10) * 0.28);
+    lungeSoft = stepSlimeSoftBodyPhysics(
+      state,
+      {
+        dt: 0.016,
+        elapsed: i * 0.016,
+        worldX: 0,
+        worldZ: pose.lungeZ,
+        yaw: 0,
+        verticalY: pose.hopY,
+        isAirborne: pose.isAirborne,
+        prepCompression: pose.prepCompression,
+        attackPhase: pose.phase,
+        attackProgress: pose.phaseProgress,
+      },
+      cfg,
+    );
+  }
+  assert.ok(
+    lungeSoft.squashY > windupSoft.squashY && lungeSoft.shearZ > 0.03,
+    'Disparo do bote deve esticar o corpo e projetar o topo para a frente',
+  );
 });
-
-
-
-
-
-
-

@@ -147,12 +147,15 @@ import {
   sanitizeTigerTailPhysicsConfig,
 } from './tigerTailPhysics';
 import {
+  SlimeAttackPhase,
   SlimeBodyRegionId,
   SlimeSoftBodyConfig,
   SlimeSoftBodyGlobalParams,
   SlimeSoftBodyState,
   createDefaultSlimeSoftBodyConfig,
   createSlimeSoftBodyState,
+  evaluateSlimeAttackCycle,
+  evaluateSlimeMoveCycle,
   resetSlimeSoftBodyState,
   sanitizeSlimeSoftBodyConfig,
   stepSlimeSoftBodyPhysics,
@@ -398,6 +401,7 @@ interface SlimeMotionState {
   lastZ: number;
   speedFactor: number;
   hopPhase: number;
+  prevMoveLanded: boolean;
   attackAnim: number;
   prevAttackTimer: number;
   splashSpawned: boolean;
@@ -11780,7 +11784,8 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
             lastX: enemy.x,
             lastZ: enemy.z,
             speedFactor: 0,
-            hopPhase: (enemy.id * 1.7) % (Math.PI * 2),
+            hopPhase: ((enemy.id * 0.37) % 1 + 1) % 1,
+            prevMoveLanded: false,
             attackAnim: 0,
             prevAttackTimer: enemy.attackTimer,
             splashSpawned: false,
@@ -11804,73 +11809,77 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
           dt,
         );
 
+        const SLIME_ATTACK_DUR = 0.62;
         // Dispara animação de ataque quando attackTimer sobe (novo golpe de contato)
         if (enemy.attackTimer > st.prevAttackTimer + 0.15) {
-          st.attackAnim = 0.48;
+          st.attackAnim = SLIME_ATTACK_DUR;
           st.splashSpawned = false;
         }
         st.prevAttackTimer = enemy.attackTimer;
 
         let hopY = 0;
         let lungeZ = 0;
+        let pitchX = 0;
+        let rollZ = 0;
+        let prepCompression = 0;
+        let isAirborne = false;
         let externalImpact = 0;
+        let attackPhase: SlimeAttackPhase = 'none';
+        let attackProgress = 0;
 
         if (st.attackAnim > 0) {
           st.attackAnim = Math.max(0, st.attackAnim - dt);
-          const p = 1 - st.attackAnim / 0.48;
+          const p = 1 - st.attackAnim / SLIME_ATTACK_DUR;
+          const atkPose = evaluateSlimeAttackCycle(p);
+          hopY = atkPose.hopY;
+          lungeZ = atkPose.lungeZ;
+          pitchX = atkPose.pitchX;
+          rollZ = atkPose.rollZ;
+          prepCompression = atkPose.prepCompression;
+          isAirborne = atkPose.isAirborne;
+          attackPhase = atkPose.phase;
+          attackProgress = atkPose.phaseProgress;
 
-          if (p < 0.24) {
-            // Fase 1: Comprimir para o bote
-            const t = p / 0.24;
-            lungeZ = -0.14 * t;
-            if (p <= dt * 2.5) {
-              externalImpact = 0.35;
-            }
-          } else if (p < 0.62) {
-            // Fase 2: Salto e avanço ofensivo
-            const t = (p - 0.24) / 0.38;
-            const arc = Math.sin(t * Math.PI);
-            hopY = arc * 0.44;
-            lungeZ = Math.sin(t * Math.PI * 0.85) * 0.64;
-          } else {
-            // Fase 3: Impacto e respingo gelatinoso
-            if (!st.splashSpawned) {
-              st.splashSpawned = true;
-              externalImpact = 1.25;
-              const splash = createMeleeEffectMesh('slimeSplash');
-              splash.position.set(
-                rig.group.position.x,
-                0,
-                rig.group.position.z,
-              );
-              splash.rotation.y = enemy.yaw;
-              this.combatGroup.add(splash);
-              this.meleeVfx.push({ group: splash, life: 0.32, maxLife: 0.32 });
+          if (atkPose.shouldTriggerImpact && !st.splashSpawned) {
+            st.splashSpawned = true;
+            externalImpact = 1.05;
+            const splash = createMeleeEffectMesh('slimeSplash');
+            splash.position.set(
+              rig.group.position.x,
+              0,
+              rig.group.position.z,
+            );
+            splash.rotation.y = enemy.yaw;
+            this.combatGroup.add(splash);
+            this.meleeVfx.push({ group: splash, life: 0.32, maxLife: 0.32 });
 
-              this.spawnBurst(
-                rig.group.position.x + Math.sin(enemy.yaw) * 0.65,
-                0.35,
-                rig.group.position.z + Math.cos(enemy.yaw) * 0.65,
-                0x34d399,
-                7,
-              );
-            }
-            const t = (p - 0.62) / 0.38;
-            lungeZ = (1 - t) * 0.18;
+            this.spawnBurst(
+              rig.group.position.x + Math.sin(enemy.yaw) * 0.65,
+              0.35,
+              rig.group.position.z + Math.cos(enemy.yaw) * 0.65,
+              0x34d399,
+              7,
+            );
           }
         } else {
-          // Movimentação diferenciada: Idle ondulante / Caminhada viscosa / Corrida elástica
-          st.hopPhase += dt * (3.2 + st.speedFactor * 6.0);
-          const s = Math.sin(st.hopPhase);
-          if (st.speedFactor > 0.55) {
-            if (s > 0) {
-              hopY = Math.pow(s, 0.78) * 0.42 * Math.min(1.25, st.speedFactor);
-            }
-          } else if (st.speedFactor > 0.12) {
-            if (s > 0) {
-              hopY = Math.pow(s, 0.88) * 0.13 * st.speedFactor;
-            }
+          // Movimentação diferenciada: Idle ondulante / Caminhada viscosa / Saltos com antecipação e pouso
+          const cycleRate =
+            st.speedFactor > 0.1
+              ? 0.58 + Math.min(1.3, st.speedFactor) * 0.56
+              : 0;
+          st.hopPhase += dt * cycleRate;
+          const movePose = evaluateSlimeMoveCycle(st.hopPhase, st.speedFactor);
+          hopY = movePose.hopY;
+          lungeZ = movePose.strideZOffset;
+          pitchX = movePose.pitchX;
+          rollZ = movePose.rollZ;
+          prepCompression = movePose.prepCompression;
+          isAirborne = movePose.isAirborne;
+
+          if (movePose.shouldTriggerLandingImpact && !st.prevMoveLanded) {
+            externalImpact = Math.min(0.65, 0.25 + st.speedFactor * 0.32);
           }
+          st.prevMoveLanded = movePose.shouldTriggerLandingImpact;
         }
 
         const frame = stepSlimeSoftBodyPhysics(
@@ -11882,9 +11891,12 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
             worldZ: enemy.z + Math.cos(enemy.yaw) * lungeZ,
             yaw: enemy.yaw,
             verticalY: hopY,
-            isAirborne: hopY > 0.04,
+            isAirborne,
             externalImpact,
             deathMelt: 0,
+            prepCompression,
+            attackPhase,
+            attackProgress,
             seed: enemy.id,
           },
           this.slimeSoftBodyConfig,
@@ -11895,7 +11907,7 @@ transformed.z += cos(uWindTime * 1.65 + windPhase * 1.25) * 0.055 * windBend;`,
         const { domeGroup, puddleRing } = rig.slimeParts;
         domeGroup.scale.set(1, 1, 1);
         domeGroup.position.z = lungeZ;
-        domeGroup.rotation.x = 0;
+        domeGroup.rotation.set(pitchX, 0, rollZ);
 
         if (puddleRing) {
           const puddleScale =

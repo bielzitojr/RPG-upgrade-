@@ -15,7 +15,10 @@ import {
 import {
   createSlimeSoftBodyState,
   DEFAULT_SLIME_SOFT_BODY_CONFIG,
+  evaluateSlimeAttackCycle,
+  evaluateSlimeMoveCycle,
   resetSlimeSoftBodyState,
+  SlimeAttackPhase,
   SlimeSoftBodyState,
   stepSlimeSoftBodyPhysics,
 } from '../game/slimeSoftBody';
@@ -143,6 +146,7 @@ export function EnemyPreview3D({
   const elapsedRef = useRef(0);
   const slimeClockRef = useRef(0);
   const slimeTravelDistRef = useRef(0);
+  const slimePrevMoveLandedRef = useRef(false);
   const slimePrevAtkImpactRef = useRef(false);
   const slimePrevDeathShockRef = useRef(false);
   const slimeSoftBodyRef = useRef<SlimeSoftBodyState>(createSlimeSoftBodyState());
@@ -163,6 +167,7 @@ export function EnemyPreview3D({
     elapsedRef.current = 0;
     slimeClockRef.current = 0;
     slimeTravelDistRef.current = 0;
+    slimePrevMoveLandedRef.current = false;
     slimePrevAtkImpactRef.current = false;
     slimePrevDeathShockRef.current = false;
     resetSlimeSoftBodyState(slimeSoftBodyRef.current);
@@ -463,7 +468,8 @@ export function EnemyPreview3D({
             }
             activeRig.bodyGroup.position.y = hopY;
             domeGroup.scale.set(1, 1, 1);
-            domeGroup.rotation.x = 0;
+            domeGroup.position.set(0, 0, 0);
+            domeGroup.rotation.set(0, 0, 0);
             const frame = stepSlimeSoftBodyPhysics(
               slimeSoftBodyRef.current,
               {
@@ -1291,42 +1297,67 @@ export function EnemyPreview3D({
           applySlimeSoftBodyPose(activeRig.slimeParts, frame);
           activeRig.bodyGroup.position.y = 0;
           activeRig.slimeParts.domeGroup.scale.set(1, 1, 1);
-          activeRig.slimeParts.domeGroup.position.z = 0;
-          activeRig.slimeParts.domeGroup.rotation.x = 0;
+          activeRig.slimeParts.domeGroup.position.set(0, 0, 0);
+          activeRig.slimeParts.domeGroup.rotation.set(0, 0, 0);
         } else if (mode !== 'parado') {
           if (kind === 'SlimeMusgo' && activeRig.slimeParts) {
             let hopY = 0;
             let lungeZ = 0;
+            let pitchX = 0;
+            let rollZ = 0;
+            let prepCompression = 0;
+            let isAirborne = false;
             let externalImpact = 0;
+            let attackPhase: SlimeAttackPhase = 'none';
+            let attackProgress = 0;
             let virtualX = 0;
             let virtualZ = 0;
 
             if (mode === 'movimento') {
-              slimeTravelDistRef.current += dt * 2.1;
-              virtualX = Math.sin(yawRef.current) * slimeTravelDistRef.current;
-              virtualZ = Math.cos(yawRef.current) * slimeTravelDistRef.current;
-              const s = Math.sin(elapsed * 5.7);
-              if (s > 0) {
-                hopY = Math.pow(s, 0.8) * 0.34;
+              const totalPhase = elapsed * 0.92;
+              const movePose = evaluateSlimeMoveCycle(totalPhase, 1.0);
+              hopY = movePose.hopY;
+              lungeZ = movePose.strideZOffset;
+              pitchX = movePose.pitchX;
+              rollZ = movePose.rollZ;
+              prepCompression = movePose.prepCompression;
+              isAirborne = movePose.isAirborne;
+              if (
+                movePose.shouldTriggerLandingImpact &&
+                !slimePrevMoveLandedRef.current
+              ) {
+                externalImpact = 0.55;
               }
+              slimePrevMoveLandedRef.current =
+                movePose.shouldTriggerLandingImpact;
+
+              slimeTravelDistRef.current +=
+                dt * 2.1 * movePose.virtualSpeedMultiplier;
+              const virtualDist = slimeTravelDistRef.current + lungeZ;
+              virtualX = Math.sin(yawRef.current) * virtualDist;
+              virtualZ = Math.cos(yawRef.current) * virtualDist;
             } else {
-              const cycle = elapsed % 1.25;
-              const p = Math.min(1, cycle / 0.75);
-              if (p < 0.25) {
-                const t = p / 0.25;
-                lungeZ = -0.1 * t;
-                slimePrevAtkImpactRef.current = false;
-              } else if (p < 0.65) {
-                const t = (p - 0.25) / 0.4;
-                const arc = Math.sin(t * Math.PI);
-                hopY = arc * 0.36;
-                lungeZ = Math.sin(t * Math.PI * 0.85) * 0.42;
-              } else if (p < 1.0) {
-                const t = (p - 0.65) / 0.35;
-                lungeZ = (1 - t) * 0.14;
-                if (!slimePrevAtkImpactRef.current) {
+              const cycle = elapsed % 1.3;
+              if (cycle < 0.72) {
+                const p = cycle / 0.72;
+                const atkPose = evaluateSlimeAttackCycle(p);
+                hopY = atkPose.hopY;
+                lungeZ = atkPose.lungeZ;
+                pitchX = atkPose.pitchX;
+                rollZ = atkPose.rollZ;
+                prepCompression = atkPose.prepCompression;
+                isAirborne = atkPose.isAirborne;
+                attackPhase = atkPose.phase;
+                attackProgress = atkPose.phaseProgress;
+
+                if (
+                  atkPose.shouldTriggerImpact &&
+                  !slimePrevAtkImpactRef.current
+                ) {
                   slimePrevAtkImpactRef.current = true;
-                  externalImpact = 1.15;
+                  externalImpact = 1.05;
+                } else if (!atkPose.shouldTriggerImpact) {
+                  slimePrevAtkImpactRef.current = false;
                 }
               } else {
                 slimePrevAtkImpactRef.current = false;
@@ -1344,9 +1375,12 @@ export function EnemyPreview3D({
                 worldZ: virtualZ,
                 yaw: yawRef.current,
                 verticalY: hopY,
-                isAirborne: hopY > 0.04,
+                isAirborne,
                 externalImpact,
                 deathMelt: 0,
+                prepCompression,
+                attackPhase,
+                attackProgress,
               },
               DEFAULT_SLIME_SOFT_BODY_CONFIG,
             );
@@ -1356,7 +1390,7 @@ export function EnemyPreview3D({
             const { domeGroup, puddleRing } = activeRig.slimeParts;
             domeGroup.scale.set(1, 1, 1);
             domeGroup.position.z = lungeZ;
-            domeGroup.rotation.x = 0;
+            domeGroup.rotation.set(pitchX, 0, rollZ);
 
             const puddleScale =
               frame.squashXZ * (1 - Math.min(0.35, hopY * 0.65));

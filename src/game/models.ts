@@ -24,7 +24,7 @@ import {
 } from './tigerTailPhysics';
 import {
   SLIME_NODE_COUNT,
-  SLIME_NODE_SPECS,
+  SLIME_SOFT_BODY_GLSL_COMMON,
   type SlimeSoftBodyResolvedFrame,
 } from './slimeSoftBody';
 
@@ -6212,16 +6212,11 @@ export function applySlimeSoftBodyPose(
   );
 }
 
-const SLIME_REST_POS_GLSL = SLIME_NODE_SPECS.map((s, idx) => {
-  const sigma2 = idx === 0 ? 0.088 : s.region === 'lobes' ? 0.05 : 0.056;
-  return `vec4(${s.restX.toFixed(4)}, ${s.restY.toFixed(4)}, ${s.restZ.toFixed(4)}, ${sigma2.toFixed(4)})`;
-}).join(',\n  ');
-
 function installSlimeSoftBodyShader(
   mat: THREE.MeshStandardMaterial,
   uniforms: SlimeSoftBodyUniformBundle,
 ): void {
-  mat.customProgramCacheKey = () => 'slime-softbody-v1';
+  mat.customProgramCacheKey = () => 'slime-softbody-v2';
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uSlimeNodes = uniforms.uSlimeNodes;
     shader.uniforms.uSlimeBody = uniforms.uSlimeBody;
@@ -6232,102 +6227,14 @@ function installSlimeSoftBodyShader(
       .replace(
         '#include <common>',
         `#include <common>
-uniform vec4 uSlimeNodes[${SLIME_NODE_COUNT}];
-uniform vec4 uSlimeBody;
-uniform vec4 uSlimeWave;
-uniform vec4 uSlimeFlow;
-
-const vec4 SLIME_NODE_REST[${SLIME_NODE_COUNT}] = vec4[${SLIME_NODE_COUNT}](
-  ${SLIME_REST_POS_GLSL}
-);
-
-vec3 deformSlimeSoftBodyVertex(vec3 p, vec3 nrm) {
-  float h = clamp(p.y / 0.505, 0.0, 1.0);
-  float baseWeight = 1.0 - smoothstep(0.0, 0.16, h);
-  float topWeight = smoothstep(0.06, 0.72, h);
-
-  float tensionNorm = clamp((uSlimeWave.w - 0.3) / 1.5, 0.0, 1.0);
-  float sigmaScale = mix(0.84, 1.36, tensionNorm);
-
-  vec3 nodeDisp = vec3(0.0);
-  float nodeSwell = 0.0;
-  float wSum = 0.0;
-
-  for (int i = 0; i < ${SLIME_NODE_COUNT}; i++) {
-    vec4 spec = SLIME_NODE_REST[i];
-    vec3 delta = p - spec.xyz;
-    float d2 = dot(delta, delta);
-    float w = exp(-d2 / (spec.w * sigmaScale));
-    nodeDisp += uSlimeNodes[i].xyz * w;
-    nodeSwell += uSlimeNodes[i].w * w;
-    wSum += w;
-  }
-
-  float invW = 1.0 / max(0.0001, wSum);
-  float blendWeight = clamp(wSum * 1.15, 0.0, 1.0);
-  nodeDisp *= invW * blendWeight;
-  nodeSwell *= invW * blendWeight;
-
-  float rLen = length(p.xz);
-  vec2 rDir = rLen > 0.001 ? p.xz / rLen : vec2(0.0);
-
-  vec3 outPos = p;
-  float squashY = uSlimeBody.x;
-  float squashXZ = uSlimeBody.y;
-  float shearX = uSlimeBody.z;
-  float shearZ = uSlimeBody.w;
-  float deathMelt = uSlimeFlow.z;
-  float baseSpread = uSlimeFlow.w;
-
-  float xzScale = mix(squashXZ, max(squashXZ, 1.0 + baseSpread), baseWeight * 0.85)
-    + deathMelt * 0.55 * (1.0 - 0.35 * h);
-  outPos.xz *= xzScale;
-  outPos.y *= squashY;
-
-  outPos.xz += rDir * (nodeSwell * 0.45 * (1.0 - baseWeight * 0.35));
-  outPos += nrm * (nodeSwell * 0.28);
-
-  outPos.x += nodeDisp.x;
-  outPos.z += nodeDisp.z;
-  outPos.y += nodeDisp.y * (1.0 - deathMelt * 0.75);
-
-  float shearCurve = pow(h, 1.15) * (1.0 - deathMelt * 0.8);
-  outPos.x += shearX * shearCurve * 0.55;
-  outPos.z += shearZ * shearCurve * 0.55;
-
-  float t = uSlimeWave.x;
-  float waveInt = uSlimeWave.y;
-  float rippleAmp = uSlimeWave.z;
-  float dripAmt = uSlimeFlow.x;
-  float travelAng = uSlimeFlow.y;
-
-  float dirProj = p.x * sin(travelAng) + p.z * cos(travelAng);
-  float w1 = sin(p.y * 13.0 - t * 4.4 + dirProj * 5.0);
-  float w2 = cos(p.x * 11.0 + p.z * 9.5 + t * 3.1 - p.y * 6.0);
-  float w3 = sin(p.x * 9.0 - t * 2.3) * cos(p.z * 9.0 + t * 1.9);
-  float waveSum = (w1 * 0.5 + w2 * 0.3 + w3 * 0.2) * rippleAmp * (0.28 + 0.72 * topWeight);
-  outPos += nrm * waveSum;
-  outPos.xz += rDir * (sin(p.y * 11.0 - t * 3.9) * rippleAmp * 0.45 * (0.3 + 0.7 * h));
-
-  float overhang = smoothstep(-0.05, -0.55, nrm.y) * smoothstep(0.05, 0.22, p.y);
-  float dripCycle = 0.5 + 0.5 * sin(t * 1.45 + p.x * 6.5 - p.z * 5.5);
-  outPos.y -= overhang * dripAmt * (0.55 + 0.65 * dripCycle) * (1.0 - deathMelt);
-  outPos.xz += rDir * (overhang * dripAmt * 0.35 * dripCycle * waveInt);
-
-  if (outPos.y < 0.002) {
-    float pen = 0.002 - outPos.y;
-    outPos.y = 0.002;
-    outPos.xz += rDir * min(0.08, pen * 0.65);
-  }
-  return outPos;
-}
+${SLIME_SOFT_BODY_GLSL_COMMON}
 `,
       )
       .replace(
         '#include <beginnormal_vertex>',
         `#include <beginnormal_vertex>
 vec3 _slimeBasePos = deformSlimeSoftBodyVertex(position, objectNormal);
-{
+if (length(objectNormal) > 1e-5) {
   vec3 _slimeUp = abs(objectNormal.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
   vec3 _slimeT1 = normalize(cross(_slimeUp, objectNormal));
   vec3 _slimeT2 = cross(objectNormal, _slimeT1);
@@ -8304,11 +8211,13 @@ export function createEnemyMesh(
             m.geometry.userData.__sharedGlbAsset = true;
           }
           const srcMats = Array.isArray(m.material) ? m.material : [m.material];
+          let hasSoftBody = false;
           const clonedMats = srcMats.map((mat) => {
             const c = mat.clone();
             if (c instanceof THREE.MeshStandardMaterial) {
               installSlimeSoftBodyShader(c, softBodyUniforms);
               flashMaterials.push(c);
+              hasSoftBody = true;
             }
             if (deathPrepared && c) {
               if (c.userData.__deathBaseOpacity === undefined) {
@@ -8319,6 +8228,9 @@ export function createEnemyMesh(
             return c;
           });
           m.material = Array.isArray(m.material) ? clonedMats : clonedMats[0];
+          if (hasSoftBody) {
+            m.userData.slimeSoftBodyUniforms = softBodyUniforms;
+          }
         }
       });
       domeGroup.add(slimeModel);

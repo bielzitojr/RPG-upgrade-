@@ -235,11 +235,125 @@ export const SLIME_NODE_SPECS: readonly SlimeNodeSpec[] = [
   { region: 'lobes', restX: -0.28, restY: 0.23, restZ: -0.02, maxDispXZ: 0.14, maxDispY: 0.13, phaseOffset: 2.3 },
   { region: 'lobes', restX: 0.0, restY: 0.19, restZ: 0.25, maxDispXZ: 0.14, maxDispY: 0.12, phaseOffset: 3.9 },
   { region: 'lobes', restX: 0.0, restY: 0.19, restZ: -0.25, maxDispXZ: 0.14, maxDispY: 0.12, phaseOffset: 5.1 },
-  { region: 'tips', restX: -0.42, restY: 0.04, restZ: 0.25, maxDispXZ: 0.17, maxDispY: 0.08, phaseOffset: 1.4 },
-  { region: 'tips', restX: -0.28, restY: 0.04, restZ: -0.36, maxDispXZ: 0.17, maxDispY: 0.08, phaseOffset: 3.1 },
-  { region: 'tips', restX: 0.34, restY: 0.04, restZ: -0.28, maxDispXZ: 0.17, maxDispY: 0.08, phaseOffset: 4.5 },
-  { region: 'tips', restX: 0.4, restY: 0.04, restZ: 0.16, maxDispXZ: 0.17, maxDispY: 0.08, phaseOffset: 5.8 },
+  { region: 'tips', restX: -0.42, restY: 0.04, restZ: 0.25, maxDispXZ: 0.1, maxDispY: 0.07, phaseOffset: 1.4 },
+  { region: 'tips', restX: -0.28, restY: 0.04, restZ: -0.36, maxDispXZ: 0.1, maxDispY: 0.07, phaseOffset: 3.1 },
+  { region: 'tips', restX: 0.34, restY: 0.04, restZ: -0.28, maxDispXZ: 0.1, maxDispY: 0.07, phaseOffset: 4.5 },
+  { region: 'tips', restX: 0.4, restY: 0.04, restZ: 0.16, maxDispXZ: 0.1, maxDispY: 0.07, phaseOffset: 5.8 },
 ];
+
+const SLIME_REST_POS_GLSL = SLIME_NODE_SPECS.map((s, idx) => {
+  const sigma2 = idx === 0 ? 0.088 : s.region === 'lobes' ? 0.05 : 0.056;
+  return `vec4(${s.restX.toFixed(4)}, ${s.restY.toFixed(4)}, ${s.restZ.toFixed(4)}, ${sigma2.toFixed(4)})`;
+}).join(',\n  ');
+
+/**
+ * Código GLSL compartilhado entre o shader PBR do Slime e o passo de Object-ID
+ * do ProPixelizer, garantindo que silhueta, profundidade e contorno acompanhem
+ * exatamente a deformação gelatinosa sem rasgos em triângulos double-sided.
+ */
+export const SLIME_SOFT_BODY_GLSL_COMMON = /* glsl */ `
+uniform vec4 uSlimeNodes[${SLIME_NODE_COUNT}];
+uniform vec4 uSlimeBody;
+uniform vec4 uSlimeWave;
+uniform vec4 uSlimeFlow;
+
+const vec4 SLIME_NODE_REST[${SLIME_NODE_COUNT}] = vec4[${SLIME_NODE_COUNT}](
+  ${SLIME_REST_POS_GLSL}
+);
+
+vec3 deformSlimeSoftBodyVertex(vec3 p, vec3 nrm) {
+  float h = clamp(p.y / 0.505, 0.0, 1.0);
+  float baseWeight = 1.0 - smoothstep(0.0, 0.16, h);
+  float topWeight = smoothstep(0.06, 0.72, h);
+
+  // Garante direção normal consistentemente voltada para fora mesmo em malhas double-sided
+  vec3 outDir = normalize(p - vec3(0.0, 0.16, 0.0) + vec3(0.0, 0.0001, 0.0));
+  vec3 safeNrm = dot(nrm, outDir) < 0.0 ? -nrm : nrm;
+
+  float tensionNorm = clamp((uSlimeWave.w - 0.3) / 1.5, 0.0, 1.0);
+  float sigmaScale = mix(0.84, 1.36, tensionNorm);
+
+  vec3 nodeDisp = vec3(0.0);
+  float nodeSwell = 0.0;
+  float wSum = 0.0;
+
+  for (int i = 0; i < ${SLIME_NODE_COUNT}; i++) {
+    vec4 spec = SLIME_NODE_REST[i];
+    vec3 delta = p - spec.xyz;
+    float d2 = dot(delta, delta);
+    float w = exp(-d2 / (spec.w * sigmaScale));
+    nodeDisp += uSlimeNodes[i].xyz * w;
+    nodeSwell += uSlimeNodes[i].w * w;
+    wSum += w;
+  }
+
+  float invW = 1.0 / max(0.0001, wSum);
+  float blendWeight = clamp(wSum * 1.15, 0.0, 1.0);
+  nodeDisp *= invW * blendWeight;
+  nodeSwell *= invW * blendWeight;
+
+  float rLen = length(p.xz);
+  vec2 rDir = rLen > 0.001 ? p.xz / rLen : vec2(0.0);
+
+  vec3 outPos = p;
+  float squashY = uSlimeBody.x;
+  float squashXZ = uSlimeBody.y;
+  float shearX = uSlimeBody.z;
+  float shearZ = uSlimeBody.w;
+  float deathMelt = uSlimeFlow.z;
+  float baseSpread = uSlimeFlow.w;
+
+  // Compensa a saia naturalmente larga do modelo 3D e aplica contração na subida / expansão contida na queda e pouso
+  float baseFactor = baseWeight * 0.92;
+  float naturalBaseTuck = mix(1.0, 0.86, baseWeight * 0.8);
+  float xzScale = naturalBaseTuck * mix(squashXZ, squashXZ * (1.0 + baseSpread), baseFactor)
+    + deathMelt * 0.08 * (1.0 - 0.35 * h);
+  xzScale = max(0.44, xzScale);
+  outPos.xz *= xzScale;
+  outPos.y *= squashY;
+
+  // Ao contrair na subida, recolhe suavemente a saia basal para cima
+  float tipLift = max(0.0, -baseSpread) * baseWeight * 0.085 * (1.0 - deathMelt);
+  outPos.y += tipLift;
+
+  outPos.xz += rDir * (nodeSwell * 0.16 * (1.0 - baseWeight * 0.55));
+  outPos += safeNrm * (nodeSwell * 0.18);
+
+  outPos.x += nodeDisp.x;
+  outPos.z += nodeDisp.z;
+  outPos.y += nodeDisp.y * (1.0 - deathMelt * 0.75);
+
+  float shearCurve = pow(max(h, 0.0001), 1.15) * (1.0 - deathMelt * 0.8);
+  outPos.x += shearX * shearCurve * 0.55;
+  outPos.z += shearZ * shearCurve * 0.55;
+
+  float t = uSlimeWave.x;
+  float waveInt = uSlimeWave.y;
+  float rippleAmp = uSlimeWave.z;
+  float dripAmt = uSlimeFlow.x;
+  float travelAng = uSlimeFlow.y;
+
+  float dirProj = p.x * sin(travelAng) + p.z * cos(travelAng);
+  float w1 = sin(p.y * 13.0 - t * 4.4 + dirProj * 5.0);
+  float w2 = cos(p.x * 11.0 + p.z * 9.5 + t * 3.1 - p.y * 6.0);
+  float w3 = sin(p.x * 9.0 - t * 2.3) * cos(p.z * 9.0 + t * 1.9);
+  float waveSum = (w1 * 0.5 + w2 * 0.3 + w3 * 0.2) * rippleAmp * (0.28 + 0.72 * topWeight);
+  outPos += safeNrm * waveSum;
+  outPos.xz += rDir * (sin(p.y * 11.0 - t * 3.9) * rippleAmp * 0.45 * (0.3 + 0.7 * h));
+
+  float overhang = smoothstep(-0.05, -0.55, safeNrm.y) * smoothstep(0.05, 0.22, p.y);
+  float dripCycle = 0.5 + 0.5 * sin(t * 1.45 + p.x * 6.5 - p.z * 5.5);
+  outPos.y -= overhang * dripAmt * (0.55 + 0.65 * dripCycle) * (1.0 - deathMelt);
+  outPos.xz += rDir * (overhang * dripAmt * 0.35 * dripCycle * waveInt);
+
+  if (outPos.y < 0.002) {
+    float pen = 0.002 - outPos.y;
+    outPos.y = 0.002;
+    outPos.xz += rDir * min(0.08, pen * 0.65);
+  }
+  return outPos;
+}
+`;
 
 // Arestas de coesão / tensão superficial formando uma malha contínua acoplada
 const COHESION_EDGES: ReadonlyArray<readonly [number, number, number]> = [
@@ -297,6 +411,197 @@ export interface SlimeSoftBodyState {
   travelAngle: number;
 }
 
+export type SlimeAttackPhase = 'none' | 'windup' | 'lunge' | 'impact' | 'recover';
+
+export interface SlimeMoveCyclePose {
+  hopY: number;
+  strideZOffset: number;
+  pitchX: number;
+  rollZ: number;
+  prepCompression: number;
+  isAirborne: boolean;
+  shouldTriggerLandingImpact: boolean;
+  virtualSpeedMultiplier: number;
+}
+
+export interface SlimeAttackCyclePose {
+  phase: SlimeAttackPhase;
+  phaseProgress: number;
+  hopY: number;
+  lungeZ: number;
+  pitchX: number;
+  rollZ: number;
+  prepCompression: number;
+  isAirborne: boolean;
+  shouldTriggerImpact: boolean;
+}
+
+/**
+ * Avalia um ciclo completo de locomoção do slime (antecipação -> impulso/salto -> pouso viscoso)
+ * mantendo resposta contínua entre caminhada rastejante e saltos elásticos.
+ */
+export function evaluateSlimeMoveCycle(
+  totalPhase: number,
+  speedFactor: number,
+): SlimeMoveCyclePose {
+  const moveWeight = smoothstep(0.08, 0.25, speedFactor);
+  if (moveWeight <= 0.001) {
+    return {
+      hopY: 0,
+      strideZOffset: 0,
+      pitchX: 0,
+      rollZ: 0,
+      prepCompression: 0,
+      isAirborne: false,
+      shouldTriggerLandingImpact: false,
+      virtualSpeedMultiplier: 1,
+    };
+  }
+
+  const runBlend = smoothstep(0.42, 0.9, speedFactor);
+  const safePhase = Number.isFinite(totalPhase) ? Math.max(0, totalPhase) : 0;
+  const cycleIndex = Math.floor(safePhase);
+  const p = safePhase - cycleIndex;
+  const sideSign = cycleIndex % 2 === 0 ? 1 : -1;
+
+  let hopY = 0;
+  let strideZOffset = 0;
+  let pitchX = 0;
+  let rollZ = 0;
+  let prepCompression = 0;
+  let shouldTriggerLandingImpact = false;
+  let virtualSpeedMultiplier = 1;
+
+  if (p < 0.22) {
+    // Fase 1: Antecipação / Compressão acumulando impulso
+    const u = p / 0.22;
+    const coil = Math.sin(u * Math.PI * 0.72);
+    prepCompression = coil * lerp(0.32, 0.82, runBlend) * moveWeight;
+    strideZOffset = -0.055 * coil * lerp(0.45, 1.0, runBlend) * moveWeight;
+    pitchX = -0.075 * coil * lerp(0.5, 1.0, runBlend) * moveWeight;
+    rollZ = sideSign * 0.025 * Math.sin(u * Math.PI) * moveWeight;
+    virtualSpeedMultiplier = lerp(0.88, 0.44, coil * runBlend);
+  } else if (p < 0.78) {
+    // Fase 2: Impulso aéreo / Salto parabólico com inclinação balística
+    const airT = (p - 0.22) / 0.56;
+    const arc = Math.sin(airT * Math.PI);
+    const hopShape = Math.pow(arc, lerp(0.92, 0.74, runBlend));
+    const maxHop = lerp(
+      0.11,
+      0.4 * clamp(speedFactor, 0.55, 1.25),
+      runBlend,
+    );
+    hopY = hopShape * maxHop * moveWeight;
+    // Solta o restante da pré-compressão suavemente logo após a decolagem
+    prepCompression =
+      airT < 0.14
+        ? (1 - airT / 0.14) * lerp(0.2, 0.55, runBlend) * moveWeight
+        : 0;
+    strideZOffset =
+      Math.sin(airT * Math.PI) * lerp(0.045, 0.13, runBlend) * moveWeight;
+    pitchX =
+      (0.14 * Math.sin(airT * Math.PI) +
+        0.08 * Math.sin((airT - 0.28) * Math.PI)) *
+      lerp(0.55, 1.0, runBlend) *
+      moveWeight;
+    rollZ = sideSign * arc * 0.055 * moveWeight;
+    virtualSpeedMultiplier = lerp(1.12, 1.48, runBlend);
+  } else {
+    // Fase 3: Aterrissagem viscosa + deslize de recuperação
+    const landT = (p - 0.78) / 0.22;
+    shouldTriggerLandingImpact = true;
+    prepCompression =
+      Math.sin(landT * Math.PI) * 0.24 * lerp(0.35, 1.0, runBlend) * moveWeight;
+    strideZOffset = (1 - smoothstep(0, 1, landT)) * 0.03 * moveWeight;
+    pitchX = 0.055 * (1 - landT) * lerp(0.5, 1.0, runBlend) * moveWeight;
+    rollZ = -sideSign * Math.sin(landT * Math.PI) * 0.025 * moveWeight;
+    virtualSpeedMultiplier = lerp(0.92, 0.58, runBlend);
+  }
+
+  return {
+    hopY,
+    strideZOffset,
+    pitchX,
+    rollZ,
+    prepCompression,
+    isAirborne: hopY > 0.035,
+    shouldTriggerLandingImpact,
+    virtualSpeedMultiplier,
+  };
+}
+
+/**
+ * Avalia um ciclo completo do bote ofensivo do slime:
+ * preparo em estilingue -> bote aéreo projetado -> impacto frontal -> retorno elástico.
+ */
+export function evaluateSlimeAttackCycle(
+  progress: number,
+): SlimeAttackCyclePose {
+  const p = clamp(progress, 0, 1);
+
+  if (p < 0.28) {
+    const u = p / 0.28;
+    const ease = Math.sin(u * Math.PI * 0.5);
+    return {
+      phase: 'windup',
+      phaseProgress: u,
+      hopY: 0,
+      lungeZ: -0.22 * ease,
+      pitchX: -0.21 * ease,
+      rollZ: Math.sin(u * Math.PI * 2) * 0.04,
+      prepCompression: 0.92 * ease,
+      isAirborne: false,
+      shouldTriggerImpact: false,
+    };
+  }
+
+  if (p < 0.58) {
+    const u = (p - 0.28) / 0.3;
+    const arc = Math.sin(u * Math.PI);
+    const hopY = arc * 0.43;
+    return {
+      phase: 'lunge',
+      phaseProgress: u,
+      hopY,
+      lungeZ: lerp(-0.22, 0.68, smoothstep(0, 0.85, u)),
+      pitchX: lerp(-0.21, 0.28, smoothstep(0, 0.75, u)),
+      rollZ: 0,
+      prepCompression: u < 0.18 ? (1 - u / 0.18) * 0.45 : 0,
+      isAirborne: hopY > 0.035,
+      shouldTriggerImpact: false,
+    };
+  }
+
+  if (p < 0.78) {
+    const u = (p - 0.58) / 0.2;
+    return {
+      phase: 'impact',
+      phaseProgress: u,
+      hopY: 0,
+      lungeZ: lerp(0.68, 0.32, smoothstep(0, 1, u)),
+      pitchX: lerp(0.28, 0.03, smoothstep(0, 1, u)),
+      rollZ: 0,
+      prepCompression: Math.sin(u * Math.PI) * 0.35,
+      isAirborne: false,
+      shouldTriggerImpact: true,
+    };
+  }
+
+  const u = (p - 0.78) / 0.22;
+  const reboundHop = Math.sin(u * Math.PI) * 0.045;
+  return {
+    phase: 'recover',
+    phaseProgress: u,
+    hopY: reboundHop,
+    lungeZ: lerp(0.32, 0, smoothstep(0, 1, u)),
+    pitchX: lerp(0.03, 0, u) - Math.sin(u * Math.PI) * 0.05,
+    rollZ: 0,
+    prepCompression: 0,
+    isAirborne: false,
+    shouldTriggerImpact: false,
+  };
+}
+
 export interface SlimeSoftBodyStepInput {
   dt: number;
   elapsed: number;
@@ -309,6 +614,12 @@ export interface SlimeSoftBodyStepInput {
   externalImpact?: number;
   /** Fator de derretimento na morte (0..1) */
   deathMelt?: number;
+  /** Compressão preparatória (0..1) antes de saltar ou atacar */
+  prepCompression?: number;
+  /** Fase atual do bote ofensivo */
+  attackPhase?: SlimeAttackPhase;
+  /** Progresso normalizado (0..1) dentro da fase atual do ataque */
+  attackProgress?: number;
   /** Seed para assincronia orgânica entre múltiplos slimes */
   seed?: number;
 }
@@ -482,24 +793,24 @@ export function stepSlimeSoftBodyPhysics(
       (state.prevVerticalVel < -0.55 && verticalVel >= -0.15));
   if (touchedFloor || (input.externalImpact ?? 0) > 0.05) {
     const impactForce = Math.max(
-      -state.prevVerticalVel * 0.24,
-      input.externalImpact ?? 0,
+      -state.prevVerticalVel * 0.16,
+      (input.externalImpact ?? 0) * 0.65,
     );
     const scaledImpact = impactForce * g.impactIntensity;
     state.landingImpulse = clamp(
       state.landingImpulse + scaledImpact,
       0,
-      1.4,
+      0.85,
     );
     state.squashYVel = clamp(
-      state.squashYVel - scaledImpact * 2.2 * cfg.regions.base.impactIntensity,
-      -8,
-      8,
+      state.squashYVel - scaledImpact * 2.35 * cfg.regions.base.impactIntensity,
+      -7,
+      7,
     );
   }
   state.prevVerticalY = input.verticalY;
   state.prevVerticalVel = verticalVel;
-  state.landingImpulse *= Math.exp(-4.5 * dt);
+  state.landingImpulse *= Math.exp(-5.2 * dt);
 
   if (speed > 0.12) {
     state.travelAngle = Math.atan2(localLatSpeed, localFwdSpeed);
@@ -516,23 +827,41 @@ export function stepSlimeSoftBodyPhysics(
   const baseReg = cfg.regions.base;
   const crownReg = cfg.regions.crown;
 
+  const attackPhase: SlimeAttackPhase = input.attackPhase ?? 'none';
+  const attackProg = clamp(input.attackProgress ?? 0, 0, 1);
+  const prepCompression = clamp(input.prepCompression ?? 0, 0, 1);
+
+  const cycleBlend =
+    attackPhase !== 'none' ? 0 : 1 - prepCompression * 0.85;
   const idleBreathY =
     (Math.sin(t * 2.5) * 0.055 + Math.sin(t * 1.37 + 0.8) * 0.028) *
     wIdle *
+    cycleBlend *
     g.oscillationIntensity;
   const walkCompress =
-    Math.sin(t * 6.4) * 0.085 * wWalk * g.oscillationIntensity;
+    Math.sin(t * 6.4) * 0.075 * wWalk * cycleBlend * g.oscillationIntensity;
   const runSquash =
-    (-0.07 + Math.sin(t * 9.8) * 0.11) * wRun * g.oscillationIntensity;
+    (-0.04 + Math.sin(t * 9.8) * 0.075) *
+    wRun *
+    cycleBlend *
+    g.oscillationIntensity;
   const airStretchY =
-    airborneFactor > 0
-      ? clamp(Math.abs(verticalVel) * 0.055 + verticalVel * 0.045, -0.1, 0.34) +
-        clamp(verticalAccel * 0.005, -0.08, 0.12)
+    airborneFactor > 0 || Math.abs(verticalVel) > 0.18
+      ? verticalVel >= 0
+        ? clamp(verticalVel * 0.11, 0, 0.28) + clamp(verticalAccel * 0.004, -0.05, 0.08)
+        : clamp(verticalVel * 0.03, -0.08, 0)
       : 0;
   const impactSquashY =
-    -state.landingImpulse * 0.42 * baseReg.impactIntensity;
+    -state.landingImpulse * 0.28 * baseReg.impactIntensity;
+  const prepSquashY = -prepCompression * 0.3 * (1 - deathMelt);
+  const attackStretchY =
+    attackPhase === 'lunge'
+      ? 0.18 * Math.sin(attackProg * Math.PI)
+      : attackPhase === 'impact'
+        ? -0.15 * (1 - attackProg)
+        : 0;
   const gravitySagY =
-    -clamp((g.gravity - 1.0) * 0.075, -0.06, 0.14);
+    -clamp((g.gravity - 1.0) * 0.06, -0.05, 0.11);
 
   const targetSquashY = clamp(
     lerp(
@@ -542,30 +871,70 @@ export function stepSlimeSoftBodyPhysics(
         runSquash +
         airStretchY +
         impactSquashY +
+        prepSquashY +
+        attackStretchY +
         gravitySagY,
-      0.08,
+      0.14,
       deathMelt,
     ),
-    0.07,
-    1.48,
+    0.12,
+    1.42,
   );
 
+  // Parte de baixo encolhe ao subir no salto e expande de forma bem contida ao cair e pousar
+  const riseShrink =
+    verticalVel > 0.12
+      ? clamp(verticalVel * 0.22, 0, 0.38)
+      : airborneFactor > 0 && verticalVel >= -0.12
+        ? 0.16
+        : 0;
+  const lungeShrink =
+    attackPhase === 'lunge' ? 0.18 * Math.sin(attackProg * Math.PI) : 0;
+  const fallExpand =
+    airborneFactor > 0 && verticalVel < -0.15
+      ? clamp(-verticalVel * 0.06, 0, 0.07)
+      : 0;
+  const landExpand =
+    state.landingImpulse * 0.11 * g.impactIntensity * baseReg.impactIntensity;
+  const prepExpand = prepCompression * 0.045 * (1 - deathMelt);
   const targetBaseSpread = clamp(
-    state.landingImpulse * 0.34 * g.impactIntensity * baseReg.impactIntensity +
-      wRun * 0.055 +
-      deathMelt * 0.62,
-    0,
-    0.75,
+    lerp(
+      -riseShrink - lungeShrink + fallExpand + landExpand + prepExpand + wRun * 0.012,
+      0.16,
+      deathMelt,
+    ),
+    -0.42,
+    0.16,
   );
 
   const accelScale = g.accelSensitivity * 0.022;
+  const attackShearZ =
+    attackPhase === 'windup'
+      ? -0.18 * attackProg
+      : attackPhase === 'lunge'
+        ? 0.28 * Math.sin(attackProg * Math.PI * 0.88)
+        : attackPhase === 'impact'
+          ? 0.16 * (1 - attackProg)
+          : attackPhase === 'recover'
+            ? -0.07 * Math.sin(attackProg * Math.PI)
+            : 0;
+  const prepShearZ = attackPhase === 'none' ? -0.08 * prepCompression : 0;
+  const attackInertialAtten =
+    attackPhase === 'windup' || attackPhase === 'lunge'
+      ? 0.08
+      : attackPhase !== 'none'
+        ? 0.3
+        : 1.0;
   const targetShearZ = clamp(
-    -localFwdAccel * accelScale * crownReg.accelSensitivity -
+    (-localFwdAccel * accelScale * crownReg.accelSensitivity -
       localFwdSpeed * 0.022 * g.accelSensitivity * (1 + 0.35 * wRun) +
-      Math.sin(t * 1.15) * 0.022 * wIdle * g.oscillationIntensity +
-      state.stopImpulse * 0.18,
-    -0.28,
-    0.28,
+      state.stopImpulse * 0.18) *
+      attackInertialAtten +
+      Math.sin(t * 1.15) * 0.022 * wIdle * cycleBlend * g.oscillationIntensity +
+      attackShearZ +
+      prepShearZ,
+    -0.32,
+    0.32,
   );
   const targetShearX = clamp(
     -localLatAccel * accelScale * crownReg.accelSensitivity -
@@ -586,25 +955,37 @@ export function stepSlimeSoftBodyPhysics(
 
   for (let step = 0; step < subSteps; step++) {
     // Integração do corpo global (squashY, shearX, shearZ, baseSpread)
-    const bodyStiff = globalStiff * (0.78 + 0.32 * crownReg.stiffness) / Math.max(0.35, g.elasticity * 0.6 + 0.4);
-    const bodyDamp = globalDamp * crownReg.damping;
+    const isActionActive = prepCompression > 0.05 || attackPhase !== 'none';
+    const bodyStiff =
+      (globalStiff *
+        (0.78 + 0.32 * crownReg.stiffness) *
+        (isActionActive ? 2.4 : 1.0)) /
+      Math.max(0.35, g.elasticity * 0.6 + 0.4);
+    const bodyDamp =
+      globalDamp * crownReg.damping * (isActionActive ? 1.45 : 1.0);
     state.squashYVel += ((targetSquashY - state.squashY) * bodyStiff - state.squashYVel * bodyDamp) * h;
-    state.squashY = clamp(state.squashY + state.squashYVel * h, 0.06, 1.55);
+    state.squashY = clamp(state.squashY + state.squashYVel * h, 0.1, 1.45);
 
+    const isMovingVertically = airborneFactor > 0 || Math.abs(verticalVel) > 0.2;
+    const baseSpreadStiff =
+      globalStiff * (isMovingVertically ? 4.2 : 1.75) * baseReg.recoverySpeed;
+    const baseSpreadDamp =
+      globalDamp * (isMovingVertically ? 1.85 : 1.15) * baseReg.damping;
     state.baseSpreadVel +=
-      ((targetBaseSpread - state.baseSpread) * (globalStiff * 1.15 * baseReg.recoverySpeed) -
-        state.baseSpreadVel * (globalDamp * baseReg.damping)) *
+      ((targetBaseSpread - state.baseSpread) * baseSpreadStiff -
+        state.baseSpreadVel * baseSpreadDamp) *
       h;
-    state.baseSpread = clamp(state.baseSpread + state.baseSpreadVel * h, -0.1, 0.8);
+    state.baseSpread = clamp(state.baseSpread + state.baseSpreadVel * h, -0.42, 0.18);
 
     state.shearXVel += ((targetShearX - state.shearX) * bodyStiff - state.shearXVel * bodyDamp) * h;
     state.shearZVel += ((targetShearZ - state.shearZ) * bodyStiff - state.shearZVel * bodyDamp) * h;
     state.shearX = clamp(state.shearX + state.shearXVel * h, -0.34, 0.34);
     state.shearZ = clamp(state.shearZ + state.shearZVel * h, -0.34, 0.34);
 
-    // Conservação de volume suavizada pela tensão superficial
-    const rawXZ = 1 / Math.sqrt(Math.max(0.28, state.squashY));
-    state.squashXZ = clamp(lerp(1.0, rawXZ, clamp(0.75 + 0.25 * g.elasticity, 0.4, 1.25)), 0.72, 1.68);
+    // Conservação de volume contida na horizontal para a base não exagerar no splash
+    const rawXZ = 1 / Math.sqrt(Math.max(0.36, state.squashY));
+    const maxXZ = lerp(1.07, 1.14, deathMelt);
+    state.squashXZ = clamp(lerp(1.0, rawXZ, clamp(0.24 + 0.12 * g.elasticity, 0.15, 0.42)), 0.84, maxXZ);
 
     // Integração dos 9 nós acoplados + forças de coesão/tensão superficial entre vizinhos
     for (let i = 0; i < SLIME_NODE_COUNT; i++) {
@@ -646,55 +1027,108 @@ export function stepSlimeSoftBodyPhysics(
         effAccel;
 
       if (spec.region === 'crown') {
-        // Cúpula oscila com respiração, balanço lateral e estica no salto
+        // Cúpula oscila com respiração, recua na preparação e projeta para a frente no bote
         targetDx += Math.sin(t * 1.85 + 0.4) * 0.026 * effOsc;
-        targetDz += Math.cos(t * 1.52 + 1.1) * 0.024 * effOsc;
+        targetDz +=
+          Math.cos(t * 1.52 + 1.1) * 0.024 * effOsc +
+          (attackPhase === 'windup'
+            ? -0.07 * attackProg
+            : attackPhase === 'lunge'
+              ? 0.095 * Math.sin(attackProg * Math.PI)
+              : attackPhase === 'impact'
+                ? 0.055 * (1 - attackProg)
+                : -0.045 * prepCompression);
         targetDy +=
           (Math.sin(t * 2.55) * 0.025 * effOsc +
             clamp(verticalVel * 0.038, -0.08, 0.12) -
             state.landingImpulse * 0.11 * effImpact -
+            prepCompression * 0.075 +
+            (attackPhase === 'lunge' ? 0.055 * Math.sin(attackProg * Math.PI) : 0) -
             0.016 * (effGrav - 1.0)) *
           (1 - deathMelt);
-        targetSwell = Math.sin(t * 2.2) * 0.04 * effOsc;
+        targetSwell =
+          Math.sin(t * 2.2) * 0.04 * effOsc +
+          (attackPhase === 'lunge' ? 0.035 : 0);
       } else if (spec.region === 'lobes') {
-        // Lóbulos pendentes escorrem pela gravidade, balançam e se reintegram à massa
+        // Lóbulos pendentes escorrem, acompanham ritmo de marcha e balançam no impacto do bote
         const lobeSway = Math.sin(t * (1.9 + speedNorm * 3.1) + spec.phaseOffset);
         const lobeCross = Math.cos(t * (1.45 + speedNorm * 2.4) + spec.phaseOffset * 0.7);
-        targetDx += (dirX * 0.026 * meltDroop + lobeCross * 0.028 * (1 + wRun * 0.65)) * effOsc;
-        targetDz += (dirZ * 0.026 * meltDroop + lobeSway * 0.028 * (1 + wRun * 0.65)) * effOsc;
+        const crawlPulse =
+          airborneFactor === 0 && speedNorm > 0.08
+            ? Math.sin(t * 7.2 - spec.restZ * 5.0) * 0.018 * Math.min(1, speedNorm)
+            : 0;
+        const attackLobeFlare =
+          attackPhase === 'impact'
+            ? (1 - attackProg) * 0.04
+            : attackPhase === 'windup'
+              ? attackProg * 0.02
+              : 0;
+        targetDx +=
+          (dirX * (0.026 * meltDroop + attackLobeFlare + prepCompression * 0.022) +
+            lobeCross * 0.028 * (1 + wRun * 0.65)) *
+          effOsc;
+        targetDz +=
+          (dirZ * (0.026 * meltDroop + attackLobeFlare + prepCompression * 0.022) +
+            crawlPulse +
+            (attackPhase === 'lunge' ? -0.03 * Math.sin(attackProg * Math.PI) : 0) +
+            lobeSway * 0.028 * (1 + wRun * 0.65)) *
+          effOsc;
         targetDy +=
           (-0.028 * effGrav * (0.35 + 0.65 * meltDroop) +
             Math.sin(t * 2.8 + spec.phaseOffset) * 0.022 * effOsc -
             verticalVel * 0.026 -
+            prepCompression * 0.04 -
             state.landingImpulse * 0.075 * effImpact) *
           (1 - deathMelt);
         // Protuberância cresce ao escorrer e reabsorve ao retrair
-        targetSwell = (meltDroop * 0.075 - 0.025) * effOsc + state.landingImpulse * 0.08 * effImpact;
+        targetSwell =
+          (meltDroop * 0.075 - 0.025) * effOsc +
+          state.landingImpulse * 0.08 * effImpact +
+          (attackPhase === 'impact' ? 0.03 * (1 - attackProg) : 0);
       } else {
-        // Extensões / pontas basais alongam, contraem e acompanham curvas e corrida com atraso
+        // Extensões / pontas basais encolhem ao subir/botes, ondulam no rastejo e expandem suavemente no pouso
         const tipWave = Math.sin(t * (1.65 + speedNorm * 3.4) + spec.phaseOffset);
         const isTrailing = dirZ * localFwdSpeed < 0;
-        const runStretch = isTrailing ? wRun * 0.075 : wWalk * 0.022;
+        const runStretch = isTrailing ? wRun * 0.018 : wWalk * 0.008;
+        const crawlWave =
+          airborneFactor === 0 && speedNorm > 0.08
+            ? Math.sin(t * 7.2 - spec.restZ * 5.0) * 0.018 * Math.min(1, speedNorm)
+            : 0;
+        const riseTipPull =
+          verticalVel > 0.12
+            ? -clamp(verticalVel * 0.036, 0, 0.068)
+            : airborneFactor > 0 && verticalVel >= -0.12
+              ? -0.025
+              : 0;
+        const lungeTipPull =
+          attackPhase === 'lunge' ? -0.045 * Math.sin(attackProg * Math.PI) : 0;
+        const fallTipSpread =
+          airborneFactor > 0 && verticalVel < -0.15
+            ? clamp(-verticalVel * 0.008, 0, 0.014)
+            : 0;
         const radialCreep =
-          (meltDroop * 0.042 * (0.6 + 0.4 * effGrav) +
-            tipWave * 0.024 +
+          (meltDroop * 0.01 * (0.6 + 0.4 * effGrav) +
+            tipWave * 0.01 +
             runStretch +
-            state.landingImpulse * 0.095 * effImpact) *
+            riseTipPull +
+            lungeTipPull +
+            fallTipSpread +
+            state.landingImpulse * 0.022 * effImpact) *
           (0.6 + 0.4 * effOsc);
-        targetDx += dirX * radialCreep - dirZ * tipWave * 0.02 * effOsc;
-        targetDz += dirZ * radialCreep + dirX * tipWave * 0.02 * effOsc;
+        targetDx += dirX * radialCreep - dirZ * tipWave * 0.014 * effOsc;
+        targetDz += dirZ * radialCreep + dirX * tipWave * 0.014 * effOsc + crawlWave;
         targetDy +=
           (0.012 * Math.max(0, -tipWave) * effOsc -
             0.008 * effGrav * meltDroop -
-            verticalVel * 0.015) *
+            verticalVel * 0.018) *
           (1 - deathMelt);
-        targetSwell = (meltDroop * 0.065 - 0.02) * effOsc;
+        targetSwell = (meltDroop * 0.026 - 0.01) * effOsc;
       }
 
       if (deathMelt > 0.01) {
-        targetDx += dirX * 0.11 * deathMelt;
-        targetDz += dirZ * 0.11 * deathMelt;
-        targetDy -= 0.06 * deathMelt;
+        targetDx += dirX * 0.028 * deathMelt;
+        targetDz += dirZ * 0.028 * deathMelt;
+        targetDy -= 0.045 * deathMelt;
       }
 
       // Força restauradora de mola
